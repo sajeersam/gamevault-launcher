@@ -1,24 +1,32 @@
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const https = require('https');
 const { spawn } = require('child_process');
-const { scanGamesFolder, makeGameId, cleanDisplayName, findLocalCoverImage } = require('./scanner');
+const { scanGamesFolder, makeGameId, cleanDisplayName, findLocalCoverImage, findLocalIconFile } = require('./scanner');
+const { fetchSteamArtwork, getCachedArtworkPaths } = require('./steamArt');
 
 const GITHUB_REPO = 'sajeersam/gamevault-launcher';
 let mainWindow = null;
 const runningGames = new Map(); // gameId -> { process, startedAt }
 const iconCache = new Map(); // filePath -> dataUrl
+let genericExeIconDataUrl = undefined; // undefined = not probed yet, string|null = probed result
+let isFetchingArtwork = false;
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'gamevault-config.json');
+}
+
+function getArtworkCacheDir() {
+  return path.join(app.getPath('userData'), 'artwork-cache');
 }
 
 function loadConfig() {
   const defaultConfig = {
     folders: [],
     manualGames: [],
-    metadata: {} // gameId -> { customName, favorite, hidden, playTimeSec, lastPlayed, customCoverPath }
+    metadata: {} // gameId -> { customName, favorite, hidden, playTimeSec, lastPlayed, customCoverPath, customIconPath }
   };
   try {
     const raw = fs.readFileSync(getConfigPath(), 'utf8');
@@ -50,6 +58,25 @@ function resolveWindowsShortcut(lnkPath) {
   }
 }
 
+async function getGenericExeIconDataUrl() {
+  if (genericExeIconDataUrl !== undefined) return genericExeIconDataUrl;
+  if (process.platform !== 'win32') {
+    genericExeIconDataUrl = null;
+    return null;
+  }
+  const probePath = path.join(os.tmpdir(), `gamevault_icon_probe_${process.pid}.exe`);
+  try {
+    fs.writeFileSync(probePath, '');
+    const img = await app.getFileIcon(probePath, { size: 'large' });
+    genericExeIconDataUrl = img && !img.isEmpty() ? img.toDataURL() : null;
+  } catch {
+    genericExeIconDataUrl = null;
+  } finally {
+    try { fs.unlinkSync(probePath); } catch {}
+  }
+  return genericExeIconDataUrl;
+}
+
 async function extractIconDataUrl(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
   if (iconCache.has(filePath)) return iconCache.get(filePath);
@@ -71,7 +98,7 @@ function imageFileToDataUrl(imagePath) {
   if (!imagePath || !fs.existsSync(imagePath)) return null;
   try {
     const ext = path.extname(imagePath).toLowerCase().replace('.', '');
-    const mime = ext === 'jpg' ? 'jpeg' : ext;
+    const mime = ext === 'jpg' ? 'jpeg' : ext === 'ico' ? 'x-icon' : ext;
     const data = fs.readFileSync(imagePath);
     return `data:image/${mime};base64,${data.toString('base64')}`;
   } catch {
@@ -79,9 +106,48 @@ function imageFileToDataUrl(imagePath) {
   }
 }
 
+async function resolveBestIcon(game, meta, cachedArt) {
+  // 1. User-chosen custom icon
+  if (meta.customIconPath) {
+    const custom = meta.customIconPath.toLowerCase().endsWith('.ico')
+      ? (await extractIconDataUrl(meta.customIconPath)) || imageFileToDataUrl(meta.customIconPath)
+      : imageFileToDataUrl(meta.customIconPath);
+    if (custom) return { iconDataUrl: custom, isGenericIcon: false };
+  }
+
+  // 2. Native .exe / .lnk icon
+  const exeIcon =
+    (await extractIconDataUrl(game.iconSourcePath)) ||
+    (await extractIconDataUrl(game.launchPath));
+  const genericIcon = await getGenericExeIconDataUrl();
+  const exeIsGeneric = Boolean(exeIcon && genericIcon && exeIcon === genericIcon);
+
+  if (exeIcon && !exeIsGeneric) {
+    return { iconDataUrl: exeIcon, isGenericIcon: false };
+  }
+
+  // 3. Local .ico or game logo .png inside the game folder (fixes Forza Horizon 5, UWP/Xbox games, etc.)
+  if (game.localIconPath) {
+    const localIcon = game.localIconPath.toLowerCase().endsWith('.ico')
+      ? (await extractIconDataUrl(game.localIconPath)) || imageFileToDataUrl(game.localIconPath)
+      : imageFileToDataUrl(game.localIconPath);
+    if (localIcon) return { iconDataUrl: localIcon, isGenericIcon: false };
+  }
+
+  // 4. Cached Steam artwork icon / cover
+  const steamArtImg = imageFileToDataUrl(cachedArt.coverPath || cachedArt.iconPath);
+  if (steamArtImg) {
+    return { iconDataUrl: steamArtImg, isGenericIcon: false };
+  }
+
+  // 5. Return null instead of ugly generic Windows blank .exe icon (renderer shows clean monogram until Steam art arrives)
+  return { iconDataUrl: exeIsGeneric ? null : exeIcon, isGenericIcon: exeIsGeneric };
+}
+
 async function buildLibraryState() {
   const config = loadConfig();
   const gameMap = new Map();
+  const artCacheDir = getArtworkCacheDir();
 
   for (const folder of config.folders) {
     const found = scanGamesFolder(folder, resolveWindowsShortcut);
@@ -94,19 +160,24 @@ async function buildLibraryState() {
 
   for (const manual of config.manualGames) {
     if (!gameMap.has(manual.id) && fs.existsSync(manual.launchPath)) {
-      gameMap.set(manual.id, { ...manual, isManual: true });
+      gameMap.set(manual.id, {
+        ...manual,
+        localIconPath: manual.localIconPath || findLocalIconFile(path.dirname(manual.launchPath)),
+        isManual: true
+      });
     }
   }
 
   const games = [];
   for (const game of gameMap.values()) {
     const meta = config.metadata[game.id] || {};
-    const iconDataUrl =
-      (await extractIconDataUrl(game.iconSourcePath)) ||
-      (await extractIconDataUrl(game.launchPath));
+    const cachedArt = getCachedArtworkPaths(game.id, artCacheDir);
+    const { iconDataUrl, isGenericIcon } = await resolveBestIcon(game, meta, cachedArt);
 
-    const coverPath = meta.customCoverPath || game.localCoverPath || null;
+    const coverPath = meta.customCoverPath || game.localCoverPath || cachedArt.coverPath || null;
     const coverDataUrl = imageFileToDataUrl(coverPath);
+    const heroPath = cachedArt.heroPath || meta.customCoverPath || game.localCoverPath || cachedArt.coverPath || null;
+    const heroDataUrl = imageFileToDataUrl(heroPath);
 
     games.push({
       id: game.id,
@@ -119,8 +190,11 @@ async function buildLibraryState() {
       type: game.type,
       isManual: game.isManual,
       iconDataUrl,
+      isGenericIcon,
       coverDataUrl,
+      heroDataUrl,
       hasCustomCover: Boolean(meta.customCoverPath),
+      hasSteamArtCache: cachedArt.hasCacheMeta,
       favorite: Boolean(meta.favorite),
       hidden: Boolean(meta.hidden),
       playTimeSec: meta.playTimeSec || 0,
@@ -135,6 +209,52 @@ async function buildLibraryState() {
     folders: config.folders,
     games
   };
+}
+
+async function fetchArtworkForGames(gamesList, forceRefresh = false) {
+  if (isFetchingArtwork && !forceRefresh) return 0;
+  isFetchingArtwork = true;
+  const artCacheDir = getArtworkCacheDir();
+  const config = loadConfig();
+  let updatedCount = 0;
+
+  try {
+    const queue = gamesList.filter((g) => forceRefresh || !g.hasSteamArtCache);
+    const concurrency = 3;
+    let idx = 0;
+
+    async function worker() {
+      while (idx < queue.length) {
+        const game = queue[idx++];
+        try {
+          const art = await fetchSteamArtwork(game.id, game.name, artCacheDir, forceRefresh);
+          if (art && (art.coverPath || art.heroPath || art.iconPath)) {
+            updatedCount++;
+            const meta = config.metadata[game.id] || {};
+            const coverDataUrl = imageFileToDataUrl(meta.customCoverPath || art.coverPath);
+            const heroDataUrl = imageFileToDataUrl(art.heroPath || meta.customCoverPath || art.coverPath);
+            const fallbackIconUrl = game.iconDataUrl || imageFileToDataUrl(art.coverPath || art.iconPath);
+
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('game:artwork-updated', {
+                gameId: game.id,
+                coverDataUrl,
+                heroDataUrl,
+                iconDataUrl: fallbackIconUrl
+              });
+            }
+          }
+        } catch {
+          // Ignore individual network failures
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
+  } finally {
+    isFetchingArtwork = false;
+  }
+  return updatedCount;
 }
 
 function notifyGameStatus(gameId, isRunning, playTimeSec, lastPlayed) {
@@ -190,12 +310,22 @@ ipcMain.handle('window:close', () => mainWindow?.close());
 
 // Library IPC
 ipcMain.handle('library:get-state', async () => {
-  return buildLibraryState();
+  const state = await buildLibraryState();
+  fetchArtworkForGames(state.games, false);
+  return state;
 });
 
 ipcMain.handle('library:rescan', async () => {
   iconCache.clear();
-  return buildLibraryState();
+  const state = await buildLibraryState();
+  fetchArtworkForGames(state.games, false);
+  return state;
+});
+
+ipcMain.handle('library:fetch-all-artwork', async (_event, forceRefresh = false) => {
+  const state = await buildLibraryState();
+  const updatedCount = await fetchArtworkForGames(state.games, Boolean(forceRefresh));
+  return { updatedCount, state: await buildLibraryState() };
 });
 
 ipcMain.handle('library:select-folder', async () => {
@@ -215,7 +345,9 @@ ipcMain.handle('library:select-folder', async () => {
     saveConfig(config);
   }
 
-  return { canceled: false, state: await buildLibraryState() };
+  const state = await buildLibraryState();
+  fetchArtworkForGames(state.games, false);
+  return { canceled: false, state };
 });
 
 ipcMain.handle('library:remove-folder', async (_event, folderPath) => {
@@ -398,9 +530,36 @@ ipcMain.handle('game:clear-custom-cover', async (_event, gameId) => {
   const config = loadConfig();
   if (config.metadata[gameId]) {
     delete config.metadata[gameId].customCoverPath;
+    delete config.metadata[gameId].customIconPath;
     saveConfig(config);
   }
   return buildLibraryState();
+});
+
+ipcMain.handle('game:set-custom-icon', async (_event, gameId) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose Custom Game Icon',
+    properties: ['openFile'],
+    filters: [{ name: 'Icons & Images', extensions: ['ico', 'png', 'jpg', 'jpeg', 'webp'] }]
+  });
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true };
+  }
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  meta.customIconPath = result.filePaths[0];
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+  return { canceled: false, state: await buildLibraryState() };
+});
+
+ipcMain.handle('game:fetch-artwork', async (_event, gameId) => {
+  const state = await buildLibraryState();
+  const game = state.games.find((g) => g.id === gameId);
+  if (!game) return { ok: false };
+  const art = await fetchSteamArtwork(game.id, game.name, getArtworkCacheDir(), true);
+  const updatedState = await buildLibraryState();
+  return { ok: Boolean(art && !art.notFound), state: updatedState };
 });
 
 ipcMain.handle('game:open-folder', async (_event, gameId) => {

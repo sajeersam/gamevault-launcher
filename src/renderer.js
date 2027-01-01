@@ -365,8 +365,9 @@ function renderDetailView() {
     return;
   }
 
-  if (game.coverDataUrl || game.iconDataUrl) {
-    el.detailHeroBg.style.backgroundImage = `url("${game.coverDataUrl || game.iconDataUrl}")`;
+  const heroImg = game.heroDataUrl || game.coverDataUrl || game.iconDataUrl;
+  if (heroImg) {
+    el.detailHeroBg.style.backgroundImage = `url("${heroImg}")`;
   } else {
     el.detailHeroBg.style.backgroundImage = getCardGradient(game.name);
   }
@@ -620,6 +621,15 @@ function wireEvents() {
   document.getElementById('btn-add-exe').addEventListener('click', addSingleGame);
   document.getElementById('btn-empty-add-exe').addEventListener('click', addSingleGame);
 
+  document.getElementById('btn-fetch-art').addEventListener('click', async () => {
+    showToast('Fetching official Steam covers & icons...', 'info');
+    const res = await window.gameVault.fetchAllArtwork(true);
+    if (res && res.state) {
+      applyState(res.state);
+      showToast(`Artwork updated for ${res.updatedCount} game${res.updatedCount === 1 ? '' : 's'}!`, 'success');
+    }
+  });
+
   document.getElementById('btn-rescan').addEventListener('click', async () => {
     const updated = await window.gameVault.rescanAll();
     applyState(updated);
@@ -646,6 +656,21 @@ function wireEvents() {
     if (!state.selectedGameId) return;
     applyState(await window.gameVault.toggleFavorite(state.selectedGameId));
   });
+  document.getElementById('detail-fetch-art-btn').addEventListener('click', async () => {
+    if (!state.selectedGameId) return;
+    showToast('Fetching Steam artwork...', 'info');
+    const res = await window.gameVault.fetchGameArtwork(state.selectedGameId);
+    if (res && res.state) applyState(res.state);
+    showToast(res && res.ok ? 'Steam artwork updated!' : 'No Steam match found — try renaming the game.', res && res.ok ? 'success' : 'error');
+  });
+  document.getElementById('detail-icon-btn').addEventListener('click', async () => {
+    if (!state.selectedGameId) return;
+    const res = await window.gameVault.setCustomIcon(state.selectedGameId);
+    if (!res.canceled && res.state) {
+      applyState(res.state);
+      showToast('Custom icon updated', 'success');
+    }
+  });
   el.detailCoverBtn.addEventListener('click', async () => {
     if (!state.selectedGameId) return;
     const res = await window.gameVault.setCustomCover(state.selectedGameId);
@@ -657,7 +682,7 @@ function wireEvents() {
   el.detailResetCoverBtn.addEventListener('click', async () => {
     if (!state.selectedGameId) return;
     applyState(await window.gameVault.clearCustomCover(state.selectedGameId));
-    showToast('Custom cover art reset', 'info');
+    showToast('Custom artwork reset', 'info');
   });
   el.detailFolderBtn.addEventListener('click', () => {
     if (state.selectedGameId) window.gameVault.openGameFolder(state.selectedGameId);
@@ -703,7 +728,15 @@ function wireEvents() {
     if (action === 'play') triggerLaunch(id);
     else if (action === 'details') openGameDetail(id);
     else if (action === 'favorite') applyState(await window.gameVault.toggleFavorite(id));
-    else if (action === 'cover') {
+    else if (action === 'fetch-art') {
+      showToast('Fetching Steam artwork...', 'info');
+      const res = await window.gameVault.fetchGameArtwork(id);
+      if (res && res.state) applyState(res.state);
+      showToast(res && res.ok ? 'Steam artwork updated!' : 'No Steam match found', res && res.ok ? 'success' : 'error');
+    } else if (action === 'icon') {
+      const res = await window.gameVault.setCustomIcon(id);
+      if (!res.canceled && res.state) applyState(res.state);
+    } else if (action === 'cover') {
       const res = await window.gameVault.setCustomCover(id);
       if (!res.canceled && res.state) applyState(res.state);
     } else if (action === 'rename') openRenameModal(id);
@@ -720,6 +753,17 @@ function wireEvents() {
       game.isRunning = isRunning;
       game.playTimeSec = playTimeSec;
       game.lastPlayed = lastPlayed;
+      renderMain();
+    }
+  });
+
+  // Live background Steam artwork updates
+  window.gameVault.onArtworkUpdated(({ gameId, coverDataUrl, heroDataUrl, iconDataUrl }) => {
+    const game = state.games.find((g) => g.id === gameId);
+    if (game) {
+      if (coverDataUrl) game.coverDataUrl = coverDataUrl;
+      if (heroDataUrl) game.heroDataUrl = heroDataUrl;
+      if (iconDataUrl && !game.iconDataUrl) game.iconDataUrl = iconDataUrl;
       renderMain();
     }
   });

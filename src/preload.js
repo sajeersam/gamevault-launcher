@@ -21,6 +21,9 @@ contextBridge.exposeInMainWorld('gameVault', {
   renameGame: (gameId, newName) => ipcRenderer.invoke('game:rename', { gameId, newName }),
   setCustomCover: (gameId) => ipcRenderer.invoke('game:set-custom-cover', gameId),
   clearCustomCover: (gameId) => ipcRenderer.invoke('game:clear-custom-cover', gameId),
+  setCustomIcon: (gameId) => ipcRenderer.invoke('game:set-custom-icon', gameId),
+  fetchAllArtwork: (forceRefresh = false) => ipcRenderer.invoke('library:fetch-all-artwork', forceRefresh),
+  fetchGameArtwork: (gameId) => ipcRenderer.invoke('game:fetch-artwork', gameId),
   openGameFolder: (gameId) => ipcRenderer.invoke('game:open-folder', gameId),
   removeManualGame: (gameId) => ipcRenderer.invoke('game:remove-manual', gameId),
 
@@ -29,6 +32,11 @@ contextBridge.exposeInMainWorld('gameVault', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('game:status-changed', listener);
     return () => ipcRenderer.removeListener('game:status-changed', listener);
+  },
+  onArtworkUpdated: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('game:artwork-updated', listener);
+    return () => ipcRenderer.removeListener('game:artwork-updated', listener);
   },
 
   // App updates

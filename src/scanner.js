@@ -105,6 +105,53 @@ function findLocalCoverImage(dirPath) {
   return null;
 }
 
+/**
+ * Searches a game directory (and common asset subfolders) for a local .ico or game logo .png.
+ * Helps when games like Forza Horizon 5 ship an .exe without an embedded icon resource.
+ */
+function findLocalIconFile(dirPath) {
+  const dirsToCheck = [dirPath];
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const e of entries) {
+      if (e.isDirectory() && /^(assets|media|images|icons|content|resources|appx)$/i.test(e.name)) {
+        dirsToCheck.push(path.join(dirPath, e.name));
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  let fallbackPng = null;
+  for (const d of dirsToCheck) {
+    let files;
+    try {
+      files = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const f of files) {
+      if (!f.isFile()) continue;
+      const lower = f.name.toLowerCase();
+      if (/unins|uninstall|setup|crash|redist/i.test(lower)) continue;
+      const full = path.join(d, f.name);
+
+      if (lower.endsWith('.ico')) {
+        return full;
+      }
+      if (
+        !fallbackPng &&
+        /\.(png|jpg|jpeg|webp)$/i.test(lower) &&
+        /(square150x150logo|storelogo|smalllogo|gameicon|appicon|icon|logo|splash)/i.test(lower)
+      ) {
+        fallbackPng = full;
+      }
+    }
+  }
+  return fallbackPng;
+}
+
 function collectExesInSubtree(dirPath, depth = 0, maxDepth = 3, results = []) {
   if (depth > maxDepth) return results;
   let entries;
@@ -214,7 +261,8 @@ function scanGamesFolder(rootFolder, resolveShortcutFn) {
         iconSourcePath,
         sourceFolder: rootFolder,
         type: ext.slice(1),
-        localCoverPath: null
+        localCoverPath: null,
+        localIconPath: null
       });
     } else if (entry.isDirectory()) {
       if (IGNORED_DIRS.has(entry.name.toLowerCase()) || entry.name.startsWith('.')) {
@@ -227,6 +275,7 @@ function scanGamesFolder(rootFolder, resolveShortcutFn) {
       candidates.sort((a, b) => scoreExeCandidate(b, entry.name) - scoreExeCandidate(a, entry.name));
       const best = candidates[0];
       const localCoverPath = findLocalCoverImage(fullPath);
+      const localIconPath = findLocalIconFile(fullPath) || findLocalIconFile(path.dirname(best.filePath));
 
       discovered.push({
         id: makeGameId(best.filePath),
@@ -237,7 +286,8 @@ function scanGamesFolder(rootFolder, resolveShortcutFn) {
         iconSourcePath: best.filePath,
         sourceFolder: rootFolder,
         type: 'exe',
-        localCoverPath
+        localCoverPath,
+        localIconPath
       });
     }
   }
@@ -249,5 +299,6 @@ module.exports = {
   scanGamesFolder,
   makeGameId,
   cleanDisplayName,
-  findLocalCoverImage
+  findLocalCoverImage,
+  findLocalIconFile
 };

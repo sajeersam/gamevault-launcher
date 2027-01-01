@@ -33,6 +33,14 @@
         <span id="update-btn-label">Update</span>
         <span class="update-dot hidden" id="update-dot"></span>
       </button>
+      <button class="toolbar-btn" id="btn-fetch-art" title="Auto-fetch official Steam covers & icons for all games">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <circle cx="8.5" cy="8.5" r="1.5" />
+          <path d="M21 15l-5-5L5 21" />
+        </svg>
+        <span>Fetch Art</span>
+      </button>
       <button class="toolbar-btn" id="btn-rescan" title="Rescan game folders">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 12a9 9 0 1 1-2.64-6.36" />
@@ -233,6 +241,12 @@
               <span class="star-icon">&#9733;</span>
               <span>Favorite</span>
             </button>
+            <button class="icon-action-btn" id="detail-fetch-art-btn" title="Auto-fetch Steam artwork & icon">
+              <span>Fetch Art</span>
+            </button>
+            <button class="icon-action-btn" id="detail-icon-btn" title="Set Custom Game Icon (.ico / .png)">
+              <span>Set Icon</span>
+            </button>
             <button class="icon-action-btn" id="detail-cover-btn" title="Set Custom Cover Image">
               <span>Cover Art</span>
             </button>
@@ -266,12 +280,11 @@
           <div class="info-card">
             <h3>CUSTOMIZATION</h3>
             <p class="info-note">
-              Right-click any game in the sidebar or grid for quick actions. You can drop a
-              <code>cover.jpg</code> or <code>poster.png</code> inside a game's folder, or click
-              <strong>Cover Art</strong> above to set custom Steam-style artwork.
+              GameVault automatically scans local <code>.ico</code> files and fetches official Steam covers &amp; hero banners.
+              If a game has a different folder name, rename it and click <strong>Fetch Art</strong>, or choose your own icon/cover.
             </p>
             <div class="info-card-actions">
-              <button class="steam-ghost-btn" id="detail-reset-cover-btn">Reset Custom Cover</button>
+              <button class="steam-ghost-btn" id="detail-reset-cover-btn">Reset Custom Art</button>
               <button class="steam-danger-btn hidden" id="detail-remove-manual-btn">Remove Manual Game</button>
             </div>
           </div>
@@ -286,6 +299,8 @@
     <button class="ctx-item" data-action="details">View Details</button>
     <div class="ctx-sep"></div>
     <button class="ctx-item" data-action="favorite">&#9733; Toggle Favorite</button>
+    <button class="ctx-item" data-action="fetch-art">Fetch Steam Artwork</button>
+    <button class="ctx-item" data-action="icon">Set Custom Icon...</button>
     <button class="ctx-item" data-action="cover">Set Custom Cover Art...</button>
     <button class="ctx-item" data-action="rename">Rename Game...</button>
     <button class="ctx-item" data-action="open-folder">Open File Location</button>
