@@ -400,6 +400,12 @@ function renderDetailView() {
     hTag.textContent = 'HIDDEN';
     el.detailBadges.appendChild(hTag);
   }
+  if (game.firewallBlocked) {
+    const fwTag = document.createElement('span');
+    fwTag.className = 'hero-tag danger';
+    fwTag.textContent = 'FIREWALL BLOCKED';
+    el.detailBadges.appendChild(fwTag);
+  }
 
   el.detailTitle.textContent = game.name;
   el.detailPath.textContent = game.launchPath;
@@ -415,6 +421,11 @@ function renderDetailView() {
   }
 
   el.detailFavBtn.classList.toggle('active', game.favorite);
+  const fwBtn = document.getElementById('detail-firewall-btn');
+  if (fwBtn) {
+    fwBtn.classList.toggle('firewall-blocked', Boolean(game.firewallBlocked));
+    fwBtn.querySelector('span').textContent = game.firewallBlocked ? 'Firewall: Blocked' : 'Firewall: Allowed';
+  }
   el.detailHideBtn.querySelector('span').textContent = game.hidden ? 'Unhide' : 'Hide';
   el.detailResetCoverBtn.classList.toggle('hidden', !game.hasCustomCover);
   el.detailRemoveManualBtn.classList.toggle('hidden', !game.isManual);
@@ -694,11 +705,32 @@ function wireEvents() {
     showToast('Folders rescanned', 'success');
   });
 
+  async function handleToggleFirewall(gameId) {
+    const game = state.games.find((g) => g.id === gameId);
+    if (!game) return;
+    showToast(`Updating Windows Firewall for ${game.name} (approve UAC prompt)...`, 'info');
+    const res = await window.gameVault.toggleFirewall(gameId);
+    if (res && res.state) applyState(res.state);
+    if (res && res.ok) {
+      showToast(
+        res.blocked
+          ? `${game.name} blocked in Windows Firewall (Offline Mode)`
+          : `${game.name} allowed in Windows Firewall`,
+        'success'
+      );
+    } else {
+      showToast((res && res.error) || 'Could not update Windows Firewall', 'error');
+    }
+  }
+
   // Detail view actions
   el.detailPlayBtn.addEventListener('click', () => state.selectedGameId && triggerLaunch(state.selectedGameId));
   el.detailFavBtn.addEventListener('click', async () => {
     if (!state.selectedGameId) return;
     applyState(await window.gameVault.toggleFavorite(state.selectedGameId));
+  });
+  document.getElementById('detail-firewall-btn').addEventListener('click', () => {
+    if (state.selectedGameId) handleToggleFirewall(state.selectedGameId);
   });
   document.getElementById('detail-fetch-art-btn').addEventListener('click', async () => {
     if (!state.selectedGameId) return;
@@ -772,6 +804,7 @@ function wireEvents() {
     if (action === 'play') triggerLaunch(id);
     else if (action === 'details') openGameDetail(id);
     else if (action === 'favorite') applyState(await window.gameVault.toggleFavorite(id));
+    else if (action === 'firewall') handleToggleFirewall(id);
     else if (action === 'fetch-art') {
       showToast('Fetching Steam artwork...', 'info');
       const res = await window.gameVault.fetchGameArtwork(id);
@@ -1244,6 +1277,14 @@ function wireEvents() {
 
   window.gameVault.onOverlayConfigChanged((cfg) => {
     renderOverlayPluginUI(cfg);
+  });
+
+  document.getElementById('btn-open-lhm').addEventListener('click', () => {
+    window.gameVault.openExternal('https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest');
+  });
+
+  document.getElementById('btn-open-win-firewall').addEventListener('click', () => {
+    window.gameVault.openWindowsFirewall();
   });
 
   // Sync dot on startup

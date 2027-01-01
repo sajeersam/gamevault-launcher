@@ -1579,5 +1579,17 @@ html, body {
   margin-bottom: 6px;
 }
 
+.icon-action-btn.firewall-blocked {
+  background: rgba(201, 59, 59, 0.24);
+  border-color: rgba(255, 107, 107, 0.55);
+  color: #ff9c9c;
+}
+
+.hero-tag.danger {
+  background: rgba(201, 59, 59, 0.28);
+  color: #ff9c9c;
+}
+
+
 
 

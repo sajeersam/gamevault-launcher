@@ -81,5 +81,10 @@ contextBridge.exposeInMainWorld('gameVault', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('plugin:overlay-config-changed', listener);
     return () => ipcRenderer.removeListener('plugin:overlay-config-changed', listener);
-  }
+  },
+
+  // Windows Defender Firewall
+  getFirewallStatus: (gameId) => ipcRenderer.invoke('game:get-firewall-status', gameId),
+  toggleFirewall: (gameId) => ipcRenderer.invoke('game:toggle-firewall', gameId),
+  openWindowsFirewall: () => ipcRenderer.invoke('system:open-firewall')
 });

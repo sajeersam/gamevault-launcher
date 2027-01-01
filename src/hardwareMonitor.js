@@ -75,16 +75,22 @@ async function queryWindowsSensors(needGpuUsage) {
   }
 
   const psScript = `
-$res = @{ cpuTemp = $null; ramTemp = $null; gpuTemp = $null; gpuUsage = $null }
+$res = @{ cpuTemp = $null; cpuTempSource = $null; ramTemp = $null; gpuTemp = $null; gpuUsage = $null }
 try {
   foreach ($ns in @('root\\LibreHardwareMonitor', 'root\\OpenHardwareMonitor')) {
     $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue
     if ($sensors) {
-      $c = $sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -match 'CPU Package|Core Average|Core Max|Tctl|Tdie|CPU' } | Select-Object -First 1
-      if ($c) { $res.cpuTemp = [math]::Round($c.Value) }
-      $r = $sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -match 'Memory|DIMM|RAM' } | Select-Object -First 1
+      $temps = $sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Value -gt 5 -and $_.Value -lt 120 }
+      $c = $temps | Where-Object { $_.Name -match '^CPU Package$|Core \\(Tctl/Tdie\\)|Tctl/Tdie|CPU \\(Tctl/Tdie\\)' } | Select-Object -First 1
+      if (-not $c) { $c = $temps | Where-Object { $_.Name -match 'Core Average|Core Max|CPU Core|CPU Die|Package' } | Select-Object -First 1 }
+      if (-not $c) { $c = $temps | Where-Object { $_.Name -match 'CPU' -and $_.Name -notmatch 'Distance' } | Select-Object -First 1 }
+      if ($c) {
+        $res.cpuTemp = [math]::Round($c.Value)
+        $res.cpuTempSource = 'exact'
+      }
+      $r = $temps | Where-Object { $_.Name -match 'Memory|DIMM|RAM' } | Select-Object -First 1
       if ($r) { $res.ramTemp = [math]::Round($r.Value) }
-      $g = $sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -match 'GPU Core|GPU' } | Select-Object -First 1
+      $g = $temps | Where-Object { $_.Name -match '^GPU Core$|GPU Hot Spot|GPU' } | Select-Object -First 1
       if ($g) { $res.gpuTemp = [math]::Round($g.Value) }
       break
     }
@@ -93,49 +99,21 @@ try {
 
 if ($null -eq $res.cpuTemp) {
   try {
-    # Works WITHOUT Administrator privileges on Windows 10/11
+    # Fallback: Windows ACPI Thermal Zone (may report motherboard/chipset temp on some desktops)
     $zones = Get-CimInstance -Namespace root\\cimv2 -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue
     $vals = @()
     foreach ($z in $zones) {
-      if ($z.HighPrecisionTemperature -and $z.HighPrecisionTemperature -gt 2000) {
+      if ($z.HighPrecisionTemperature -and $z.HighPrecisionTemperature -gt 2000 -and $z.HighPrecisionTemperature -ne 3010 -and $z.HighPrecisionTemperature -ne 3000) {
         $c = [math]::Round(($z.HighPrecisionTemperature / 10.0) - 273.15)
-        if ($c -ge 20 -and $c -le 115) { $vals += $c }
-      } elseif ($z.Temperature -and $z.Temperature -gt 200) {
+        if ($c -ge 25 -and $c -le 115) { $vals += $c }
+      } elseif ($z.Temperature -and $z.Temperature -gt 200 -and $z.Temperature -ne 301 -and $z.Temperature -ne 300) {
         $c = [math]::Round($z.Temperature - 273.15)
-        if ($c -ge 20 -and $c -le 115) { $vals += $c }
+        if ($c -ge 25 -and $c -le 115) { $vals += $c }
       }
     }
     if ($vals.Count -gt 0) {
       $res.cpuTemp = ($vals | Measure-Object -Maximum).Maximum
-    }
-  } catch {}
-}
-
-if ($null -eq $res.cpuTemp) {
-  try {
-    # Fallback for Admin sessions
-    $zones = Get-CimInstance -Namespace root\\wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue
-    $vals = @()
-    foreach ($z in $zones) {
-      if ($z.CurrentTemperature -and $z.CurrentTemperature -gt 2000) {
-        $c = [math]::Round(($z.CurrentTemperature / 10.0) - 273.15)
-        if ($c -ge 20 -and $c -le 115) { $vals += $c }
-      }
-    }
-    if ($vals.Count -gt 0) {
-      $res.cpuTemp = ($vals | Measure-Object -Maximum).Maximum
-    }
-  } catch {}
-}
-
-if ($null -eq $res.cpuTemp) {
-  try {
-    $probes = Get-CimInstance -Namespace root\\cimv2 -ClassName Win32_TemperatureProbe -ErrorAction SilentlyContinue
-    foreach ($p in $probes) {
-      if ($p.CurrentReading) {
-        $c = [math]::Round($p.CurrentReading / 10.0)
-        if ($c -ge 20 -and $c -le 115) { $res.cpuTemp = $c; break }
-      }
+      $res.cpuTempSource = 'acpi'
     }
   } catch {}
 }
@@ -157,17 +135,18 @@ $res | ConvertTo-Json -Compress
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
     6000
   );
-  if (!out) return { cpuTempC: null, ramTempC: null, gpuUsage: null, gpuTempC: null };
+  if (!out) return { cpuTempC: null, cpuTempSource: null, ramTempC: null, gpuUsage: null, gpuTempC: null };
   try {
     const parsed = JSON.parse(out);
     return {
       cpuTempC: typeof parsed.cpuTemp === 'number' ? parsed.cpuTemp : null,
+      cpuTempSource: parsed.cpuTempSource || null,
       ramTempC: typeof parsed.ramTemp === 'number' ? parsed.ramTemp : null,
       gpuTempC: typeof parsed.gpuTemp === 'number' ? parsed.gpuTemp : null,
       gpuUsage: typeof parsed.gpuUsage === 'number' ? parsed.gpuUsage : null
     };
   } catch {
-    return { cpuTempC: null, ramTempC: null, gpuUsage: null, gpuTempC: null };
+    return { cpuTempC: null, cpuTempSource: null, ramTempC: null, gpuUsage: null, gpuTempC: null };
   }
 }
 

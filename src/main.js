@@ -25,6 +25,7 @@ const {
   ensureGameVaultDriveFolder
 } = require('./googleDrive');
 const { collectHardwareMetrics } = require('./hardwareMonitor');
+const { isGameFirewallBlocked, setGameFirewallBlocked, openWindowsFirewallConsole } = require('./firewall');
 
 const GITHUB_REPO = 'sajeersam/gamevault-launcher';
 let mainWindow = null;
@@ -358,6 +359,7 @@ async function buildLibraryState() {
       lastPlayed: meta.lastPlayed || null,
       saveFolderPath,
       lastCloudBackup: meta.lastCloudBackup || null,
+      firewallBlocked: Boolean(meta.firewallBlocked),
       isRunning: runningGames.has(game.id)
     });
   }
@@ -1474,6 +1476,48 @@ ipcMain.handle('game:restore-saves', async (_event, gameId) => {
     return { ok: false, error: err.message };
   }
 });
+
+// ============================================================
+// Windows Defender Firewall Per-Game Internet Control
+// ============================================================
+ipcMain.handle('game:get-firewall-status', async (_event, gameId) => {
+  const blocked = await isGameFirewallBlocked(gameId);
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  if (Boolean(meta.firewallBlocked) !== blocked) {
+    meta.firewallBlocked = blocked;
+    config.metadata[gameId] = meta;
+    saveConfig(config);
+  }
+  return { ok: true, blocked };
+});
+
+ipcMain.handle('game:toggle-firewall', async (_event, gameId) => {
+  const state = await buildLibraryState();
+  const game = state.games.find((g) => g.id === gameId);
+  if (!game) return { ok: false, error: 'Game not found.' };
+
+  const currentBlocked = await isGameFirewallBlocked(gameId);
+  const targetExe = game.targetPath || game.launchPath;
+  const res = await setGameFirewallBlocked(gameId, targetExe, !currentBlocked);
+
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  meta.firewallBlocked = Boolean(res.blocked);
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+
+  return {
+    ...res,
+    state: await buildLibraryState()
+  };
+});
+
+ipcMain.handle('system:open-firewall', () => {
+  openWindowsFirewallConsole();
+  return { ok: true };
+});
+
 
 
 

@@ -252,6 +252,9 @@
               <span class="star-icon">&#9733;</span>
               <span>Favorite</span>
             </button>
+            <button class="icon-action-btn" id="detail-firewall-btn" title="Block or Allow Internet access in Windows Defender Firewall">
+              <span>Firewall: Allowed</span>
+            </button>
             <button class="icon-action-btn" id="detail-fetch-art-btn" title="Auto-fetch Steam artwork & icon">
               <span>Fetch Art</span>
             </button>
@@ -324,6 +327,7 @@
     <button class="ctx-item" data-action="details">View Details</button>
     <div class="ctx-sep"></div>
     <button class="ctx-item" data-action="favorite">&#9733; Toggle Favorite</button>
+    <button class="ctx-item" data-action="firewall">Block / Allow Internet (Firewall)</button>
     <button class="ctx-item" data-action="fetch-art">Fetch Steam Artwork</button>
     <button class="ctx-item" data-action="icon">Set Custom Icon...</button>
     <button class="ctx-item" data-action="cover">Set Custom Cover Art...</button>
@@ -548,9 +552,21 @@
             <span id="plugin-overlay-opacity-val" class="shelf-meta" style="min-width: 38px; text-align: right;">85%</span>
           </div>
 
-          <p class="cloud-section-desc" style="margin-top: 12px; margin-bottom: 0;">
-            Works over Windowed &amp; Borderless Fullscreen games. NVIDIA GPU temp works out of the box; for extra CPU/RAM motherboard sensors, optional LibreHardwareMonitor is automatically detected.
+          <p class="cloud-section-desc" style="margin-top: 12px; margin-bottom: 6px;">
+            Works over Windowed &amp; Borderless Fullscreen games. For <strong>exact Intel/AMD CPU Package &amp; RAM temps</strong> (instead of Windows ACPI estimate), keep free LibreHardwareMonitor minimized in tray:
           </p>
+          <button class="link-btn" id="btn-open-lhm">Download LibreHardwareMonitor (Free Exact CPU Sensor)</button>
+        </div>
+
+        <div class="cloud-section" style="margin-bottom: 0;">
+          <div class="cloud-row">
+            <h3>WINDOWS DEFENDER FIREWALL</h3>
+            <span class="cloud-pill">Per-Game Control</span>
+          </div>
+          <p class="cloud-section-desc">
+            You can block or allow internet access for any individual game from its game page (<strong>Firewall</strong> button) or by right-clicking any game.
+          </p>
+          <button class="steam-ghost-btn" id="btn-open-win-firewall">Open Windows Defender Firewall</button>
         </div>
       </div>
       <div class="modal-footer">
