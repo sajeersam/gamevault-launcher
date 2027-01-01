@@ -231,7 +231,6 @@ function discoverModifiedSaveFolder(sinceTimestamp, gameName, gameWorkingDir, cu
 
     if (recentFileCount > 0 && depth >= 1) {
       const lowerPath = dir.toLowerCase();
-      if (JUNK_DIR_HINT_RE.test(lowerPath)) return;
 
       let score = recentFileCount * 10 + saveExtCount * 20;
       if (SAVE_DIR_HINT_RE.test(lowerPath)) score += 40;
@@ -246,7 +245,7 @@ function discoverModifiedSaveFolder(sinceTimestamp, gameName, gameWorkingDir, cu
 
   for (const r of roots) {
     const isGameRoot = Boolean(gameWorkingDir && path.resolve(r) === path.resolve(gameWorkingDir));
-    walk(r, 0, 3, isGameRoot);
+    walk(r, 0, 4, isGameRoot);
   }
 
   if (folderScores.size === 0) return null;
