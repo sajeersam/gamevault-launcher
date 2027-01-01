@@ -48,5 +48,26 @@ contextBridge.exposeInMainWorld('gameVault', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('update:progress', listener);
     return () => ipcRenderer.removeListener('update:progress', listener);
+  },
+
+  // Cloud Saves & Sync
+  getCloudConfig: () => ipcRenderer.invoke('cloud:get-config'),
+  setAutoSync: (enabled) => ipcRenderer.invoke('cloud:set-auto-sync', enabled),
+  selectSyncFolder: () => ipcRenderer.invoke('cloud:select-sync-folder'),
+  setSyncFolder: (folderPath) => ipcRenderer.invoke('cloud:set-sync-folder', folderPath),
+  clearSyncFolder: () => ipcRenderer.invoke('cloud:clear-sync-folder'),
+  connectGitHubCloud: (payload) => ipcRenderer.invoke('cloud:connect-github', payload),
+  disconnectGitHubCloud: () => ipcRenderer.invoke('cloud:disconnect-github'),
+  listCloudBackups: () => ipcRenderer.invoke('cloud:list-backups'),
+  restoreCloudSlug: (slug) => ipcRenderer.invoke('cloud:restore-by-slug', slug),
+  restoreAllCloudSaves: () => ipcRenderer.invoke('cloud:restore-all'),
+  setGameSaveFolder: (gameId) => ipcRenderer.invoke('game:set-save-folder', gameId),
+  autoDetectSaveFolder: (gameId) => ipcRenderer.invoke('game:auto-detect-save-folder', gameId),
+  backupGameSaves: (gameId) => ipcRenderer.invoke('game:backup-saves', gameId),
+  restoreGameSaves: (gameId) => ipcRenderer.invoke('game:restore-saves', gameId),
+  onCloudSyncEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('cloud:sync-event', listener);
+    return () => ipcRenderer.removeListener('cloud:sync-event', listener);
   }
 });

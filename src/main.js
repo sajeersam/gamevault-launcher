@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -6,6 +6,16 @@ const https = require('https');
 const { spawn } = require('child_process');
 const { scanGamesFolder, makeGameId, cleanDisplayName, findLocalCoverImage, findLocalIconFile } = require('./scanner');
 const { fetchSteamArtwork, getCachedArtworkPaths } = require('./steamArt');
+const {
+  slugifyGameName,
+  detectSaveFolder,
+  detectLocalCloudFolders,
+  isFolderEmpty,
+  ensureGitHubCloudRepo,
+  readCloudManifest,
+  backupGameSavesToCloud,
+  restoreGameSavesFromCloud
+} = require('./cloudSync');
 
 const GITHUB_REPO = 'sajeersam/gamevault-launcher';
 let mainWindow = null;
@@ -22,11 +32,45 @@ function getArtworkCacheDir() {
   return path.join(app.getPath('userData'), 'artwork-cache');
 }
 
+function getSafetySnapshotDir() {
+  return path.join(app.getPath('userData'), 'save-safety-snapshots');
+}
+
+function encryptSecret(plain) {
+  if (!plain) return '';
+  try {
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      return 'enc:' + safeStorage.encryptString(plain).toString('base64');
+    }
+  } catch {}
+  return 'b64:' + Buffer.from(plain, 'utf8').toString('base64');
+}
+
+function decryptSecret(stored) {
+  if (!stored) return '';
+  try {
+    if (stored.startsWith('enc:') && safeStorage && safeStorage.isEncryptionAvailable()) {
+      return safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64'));
+    }
+    if (stored.startsWith('b64:')) {
+      return Buffer.from(stored.slice(4), 'base64').toString('utf8');
+    }
+  } catch {}
+  return '';
+}
+
 function loadConfig() {
   const defaultConfig = {
     folders: [],
     manualGames: [],
-    metadata: {} // gameId -> { customName, favorite, hidden, playTimeSec, lastPlayed, customCoverPath, customIconPath }
+    metadata: {}, // gameId -> { customName, favorite, hidden, playTimeSec, lastPlayed, customCoverPath, customIconPath, saveFolderPath, lastCloudBackup }
+    cloudSync: {
+      autoSync: true,
+      syncFolder: '',
+      githubOwner: '',
+      githubRepo: 'gamevault-cloud-saves',
+      githubTokenStored: ''
+    }
   };
   try {
     const raw = fs.readFileSync(getConfigPath(), 'utf8');
@@ -34,10 +78,49 @@ function loadConfig() {
     return {
       folders: Array.isArray(parsed.folders) ? parsed.folders : [],
       manualGames: Array.isArray(parsed.manualGames) ? parsed.manualGames : [],
-      metadata: parsed.metadata && typeof parsed.metadata === 'object' ? parsed.metadata : {}
+      metadata: parsed.metadata && typeof parsed.metadata === 'object' ? parsed.metadata : {},
+      cloudSync: {
+        ...defaultConfig.cloudSync,
+        ...(parsed.cloudSync && typeof parsed.cloudSync === 'object' ? parsed.cloudSync : {})
+      }
     };
   } catch {
     return defaultConfig;
+  }
+}
+
+function getResolvedCloudConfig(config = loadConfig()) {
+  const cs = config.cloudSync || {};
+  const githubToken = decryptSecret(cs.githubTokenStored || '');
+  return {
+    autoSync: cs.autoSync !== false,
+    syncFolder: cs.syncFolder || '',
+    githubOwner: cs.githubOwner || '',
+    githubRepo: cs.githubRepo || 'gamevault-cloud-saves',
+    githubToken,
+    hasGitHub: Boolean(githubToken && cs.githubOwner && cs.githubRepo),
+    hasFolder: Boolean(cs.syncFolder),
+    isConnected: Boolean((githubToken && cs.githubOwner && cs.githubRepo) || cs.syncFolder)
+  };
+}
+
+function getSanitizedCloudConfig(config = loadConfig()) {
+  const r = getResolvedCloudConfig(config);
+  return {
+    autoSync: r.autoSync,
+    syncFolder: r.syncFolder,
+    githubOwner: r.githubOwner,
+    githubRepo: r.githubRepo,
+    hasGitHub: r.hasGitHub,
+    hasFolder: r.hasFolder,
+    isConnected: r.isConnected,
+    detectedCloudFolders: detectLocalCloudFolders()
+  };
+}
+
+function notifyCloudSync(type, message, gameId = null) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('cloud:sync-event', { type, message, gameId });
   }
 }
 
@@ -179,6 +262,8 @@ async function buildLibraryState() {
     const heroPath = cachedArt.heroPath || meta.customCoverPath || game.localCoverPath || cachedArt.coverPath || null;
     const heroDataUrl = imageFileToDataUrl(heroPath);
 
+    const saveFolderPath = meta.saveFolderPath || detectSaveFolder(meta.customName || game.name, game.workingDir) || null;
+
     games.push({
       id: game.id,
       name: meta.customName || game.name,
@@ -199,6 +284,8 @@ async function buildLibraryState() {
       hidden: Boolean(meta.hidden),
       playTimeSec: meta.playTimeSec || 0,
       lastPlayed: meta.lastPlayed || null,
+      saveFolderPath,
+      lastCloudBackup: meta.lastCloudBackup || null,
       isRunning: runningGames.has(game.id)
     });
   }
@@ -207,7 +294,8 @@ async function buildLibraryState() {
 
   return {
     folders: config.folders,
-    games
+    games,
+    cloudConfig: getSanitizedCloudConfig(config)
   };
 }
 
@@ -416,7 +504,31 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
   if (runningGames.has(gameId)) return { ok: false, error: 'Game is already running.' };
 
   const config = loadConfig();
+  const cloudCfg = getResolvedCloudConfig(config);
   const meta = config.metadata[gameId] || {};
+
+  // Auto-restore cloud save before launch if local save folder is missing/empty (e.g. after PC reset)
+  if (cloudCfg.autoSync && cloudCfg.isConnected) {
+    const localSavePath = meta.saveFolderPath || game.saveFolderPath;
+    if (!localSavePath || isFolderEmpty(localSavePath)) {
+      try {
+        const slug = slugifyGameName(game.name);
+        const restored = await restoreGameSavesFromCloud({
+          slug,
+          targetSaveFolder: localSavePath,
+          cloudConfig: cloudCfg,
+          safetyBackupDir: getSafetySnapshotDir()
+        });
+        if (restored.ok) {
+          meta.saveFolderPath = restored.restoredTo;
+          notifyCloudSync('success', `Restored cloud save for ${game.name} from ${restored.sourceProvider}!`, gameId);
+        }
+      } catch {
+        // No cloud backup yet for this game — proceed to launch normally
+      }
+    }
+  }
+
   const now = Date.now();
   meta.lastPlayed = now;
   config.metadata[gameId] = meta;
@@ -443,7 +555,7 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
     runningGames.set(gameId, { process: child, startedAt });
     notifyGameStatus(gameId, true, meta.playTimeSec || 0, now);
 
-    child.on('exit', () => {
+    child.on('exit', async () => {
       const entry = runningGames.get(gameId);
       runningGames.delete(gameId);
       const elapsedSec = entry ? Math.max(1, Math.round((Date.now() - entry.startedAt) / 1000)) : 0;
@@ -456,6 +568,28 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
       saveConfig(latestCfg);
 
       notifyGameStatus(gameId, false, latestMeta.playTimeSec, latestMeta.lastPlayed);
+
+      // Auto-backup saves to Cloud when the game closes
+      const latestCloud = getResolvedCloudConfig(latestCfg);
+      const savePath = latestMeta.saveFolderPath || detectSaveFolder(game.name, game.workingDir);
+      if (latestCloud.autoSync && latestCloud.isConnected && savePath && !isFolderEmpty(savePath)) {
+        try {
+          const res = await backupGameSavesToCloud({
+            game,
+            saveFolderPath: savePath,
+            cloudConfig: latestCloud
+          });
+          const cfgAfter = loadConfig();
+          const mAfter = cfgAfter.metadata[gameId] || {};
+          mAfter.saveFolderPath = savePath;
+          mAfter.lastCloudBackup = res.updatedAt;
+          cfgAfter.metadata[gameId] = mAfter;
+          saveConfig(cfgAfter);
+          notifyCloudSync('success', `Cloud Save synced for ${game.name} (${res.syncedProviders.join(' + ')})`, gameId);
+        } catch (err) {
+          notifyCloudSync('error', `Cloud Save failed for ${game.name}: ${err.message}`, gameId);
+        }
+      }
     });
 
     child.on('error', (err) => {
@@ -713,4 +847,211 @@ ipcMain.handle('app:install-update', async (_event, { downloadUrl, assetName, re
     return { ok: false, error: err.message };
   }
 });
+
+// ============================================================
+// Cloud Saves IPC Handlers (GitHub Private Cloud + Sync Folder)
+// ============================================================
+ipcMain.handle('cloud:get-config', () => {
+  return getSanitizedCloudConfig();
+});
+
+ipcMain.handle('cloud:set-auto-sync', (_event, enabled) => {
+  const config = loadConfig();
+  config.cloudSync.autoSync = Boolean(enabled);
+  saveConfig(config);
+  return getSanitizedCloudConfig(config);
+});
+
+ipcMain.handle('cloud:select-sync-folder', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select OneDrive / Google Drive / Cloud Sync Folder',
+    properties: ['openDirectory']
+  });
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true };
+  }
+  const config = loadConfig();
+  config.cloudSync.syncFolder = result.filePaths[0];
+  saveConfig(config);
+  return { canceled: false, cloudConfig: getSanitizedCloudConfig(config) };
+});
+
+ipcMain.handle('cloud:set-sync-folder', (_event, folderPath) => {
+  const config = loadConfig();
+  config.cloudSync.syncFolder = folderPath || '';
+  saveConfig(config);
+  return getSanitizedCloudConfig(config);
+});
+
+ipcMain.handle('cloud:clear-sync-folder', () => {
+  const config = loadConfig();
+  config.cloudSync.syncFolder = '';
+  saveConfig(config);
+  return getSanitizedCloudConfig(config);
+});
+
+ipcMain.handle('cloud:connect-github', async (_event, { token, repoName }) => {
+  const cleanToken = String(token || '').trim();
+  const cleanRepo = String(repoName || 'gamevault-cloud-saves').trim() || 'gamevault-cloud-saves';
+  if (!cleanToken) {
+    return { ok: false, error: 'Please enter a GitHub Personal Access Token.' };
+  }
+  try {
+    const { owner, repo } = await ensureGitHubCloudRepo(cleanToken, cleanRepo);
+    const config = loadConfig();
+    config.cloudSync.githubOwner = owner;
+    config.cloudSync.githubRepo = repo;
+    config.cloudSync.githubTokenStored = encryptSecret(cleanToken);
+    saveConfig(config);
+    return { ok: true, owner, repo, cloudConfig: getSanitizedCloudConfig(config) };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('cloud:disconnect-github', () => {
+  const config = loadConfig();
+  config.cloudSync.githubOwner = '';
+  config.cloudSync.githubTokenStored = '';
+  saveConfig(config);
+  return getSanitizedCloudConfig(config);
+});
+
+ipcMain.handle('cloud:list-backups', async () => {
+  const cloudCfg = getResolvedCloudConfig();
+  if (!cloudCfg.isConnected) {
+    return { ok: true, backups: [] };
+  }
+  try {
+    const manifest = await readCloudManifest(cloudCfg);
+    const backups = Object.values(manifest.games || {}).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return { ok: true, backups };
+  } catch (err) {
+    return { ok: false, error: err.message, backups: [] };
+  }
+});
+
+ipcMain.handle('cloud:restore-by-slug', async (_event, slug) => {
+  const cloudCfg = getResolvedCloudConfig();
+  try {
+    const res = await restoreGameSavesFromCloud({
+      slug,
+      targetSaveFolder: null,
+      cloudConfig: cloudCfg,
+      safetyBackupDir: getSafetySnapshotDir()
+    });
+    return res;
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('cloud:restore-all', async () => {
+  const cloudCfg = getResolvedCloudConfig();
+  if (!cloudCfg.isConnected) {
+    return { ok: false, error: 'No cloud sync provider is connected.' };
+  }
+  try {
+    const manifest = await readCloudManifest(cloudCfg);
+    const entries = Object.values(manifest.games || {});
+    let restoredCount = 0;
+    const failed = [];
+    for (const entry of entries) {
+      try {
+        await restoreGameSavesFromCloud({
+          slug: entry.slug,
+          targetSaveFolder: null,
+          cloudConfig: cloudCfg,
+          safetyBackupDir: getSafetySnapshotDir()
+        });
+        restoredCount++;
+      } catch (err) {
+        failed.push(`${entry.name}: ${err.message}`);
+      }
+    }
+    return { ok: true, restoredCount, total: entries.length, failed };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('game:set-save-folder', async (_event, gameId) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select Game Save Folder',
+    properties: ['openDirectory']
+  });
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true };
+  }
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  meta.saveFolderPath = result.filePaths[0];
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+  return { canceled: false, state: await buildLibraryState() };
+});
+
+ipcMain.handle('game:auto-detect-save-folder', async (_event, gameId) => {
+  const state = await buildLibraryState();
+  const game = state.games.find((g) => g.id === gameId);
+  if (!game) return { ok: false };
+  const detected = detectSaveFolder(game.name, game.workingDir);
+  if (!detected) return { ok: false };
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  meta.saveFolderPath = detected;
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+  return { ok: true, saveFolderPath: detected, state: await buildLibraryState() };
+});
+
+ipcMain.handle('game:backup-saves', async (_event, gameId) => {
+  const state = await buildLibraryState();
+  const game = state.games.find((g) => g.id === gameId);
+  if (!game) return { ok: false, error: 'Game not found.' };
+
+  const saveFolderPath = game.saveFolderPath;
+  if (!saveFolderPath) {
+    return { ok: false, error: 'Save folder not found. Click "Set Save Folder" first.' };
+  }
+
+  const cloudCfg = getResolvedCloudConfig();
+  try {
+    const res = await backupGameSavesToCloud({ game, saveFolderPath, cloudConfig: cloudCfg });
+    const config = loadConfig();
+    const meta = config.metadata[gameId] || {};
+    meta.saveFolderPath = saveFolderPath;
+    meta.lastCloudBackup = res.updatedAt;
+    config.metadata[gameId] = meta;
+    saveConfig(config);
+    return { ...res, state: await buildLibraryState() };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('game:restore-saves', async (_event, gameId) => {
+  const state = await buildLibraryState();
+  const game = state.games.find((g) => g.id === gameId);
+  if (!game) return { ok: false, error: 'Game not found.' };
+
+  const cloudCfg = getResolvedCloudConfig();
+  try {
+    const res = await restoreGameSavesFromCloud({
+      slug: slugifyGameName(game.name),
+      targetSaveFolder: game.saveFolderPath,
+      cloudConfig: cloudCfg,
+      safetyBackupDir: getSafetySnapshotDir()
+    });
+    const config = loadConfig();
+    const meta = config.metadata[gameId] || {};
+    meta.saveFolderPath = res.restoredTo;
+    config.metadata[gameId] = meta;
+    saveConfig(config);
+    return { ...res, state: await buildLibraryState() };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
 

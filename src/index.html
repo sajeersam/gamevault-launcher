@@ -22,6 +22,13 @@
     </div>
 
     <div class="titlebar-right">
+      <button class="toolbar-btn" id="btn-cloud-saves" title="Cloud Saves Backup & Restore (GitHub / OneDrive / Google Drive)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
+        </svg>
+        <span>Cloud Saves</span>
+        <span class="update-dot hidden" id="cloud-dot"></span>
+      </button>
       <button class="toolbar-btn" id="btn-check-updates" title="Check for GameVault updates">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M12 3v12m0 0l-4-4m4 4l4-4" />
@@ -285,6 +292,20 @@
               <button class="steam-danger-btn hidden" id="detail-remove-manual-btn">Remove Manual Game</button>
             </div>
           </div>
+
+          <div class="info-card cloud-card">
+            <div class="cloud-row">
+              <h3>CLOUD SAVES (BACKUP &amp; CONTINUE AFTER PC RESET)</h3>
+              <span class="cloud-pill offline" id="detail-cloud-status">Not synced yet</span>
+            </div>
+            <div class="cloud-path-box" id="detail-save-path">Save folder not detected yet — click "Set Save Folder" or "Auto-Detect".</div>
+            <div class="info-card-actions">
+              <button class="steam-blue-btn" id="detail-backup-saves-btn">Backup Saves Now</button>
+              <button class="steam-ghost-btn" id="detail-restore-saves-btn">Restore From Cloud</button>
+              <button class="steam-ghost-btn" id="detail-set-save-folder-btn">Set Save Folder</button>
+              <button class="steam-ghost-btn" id="detail-detect-save-btn">Auto-Detect</button>
+            </div>
+          </div>
         </div>
       </section>
     </main>
@@ -322,6 +343,77 @@
         <button class="steam-blue-btn" id="modal-add-folder">+ Add Folder</button>
         <button class="steam-ghost-btn" id="modal-rescan">Rescan Now</button>
         <button class="steam-ghost-btn" id="modal-done">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cloud Saves & Restore Modal -->
+  <div class="modal-backdrop hidden" id="cloud-modal">
+    <div class="modal-dialog wide">
+      <div class="modal-header">
+        <h2>Cloud Saves &amp; Backup</h2>
+        <button class="modal-close" id="close-cloud-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="cloud-toggle">
+          <input type="checkbox" id="cloud-autosync-toggle" checked />
+          <span>Auto-backup saves when a game closes &amp; auto-restore if saves are missing (after PC reset)</span>
+        </label>
+
+        <!-- Option 1: OneDrive / Google Drive Folder -->
+        <div class="cloud-section">
+          <div class="cloud-row">
+            <h3>1. ONEDRIVE / GOOGLE DRIVE / SYNC FOLDER</h3>
+            <span class="cloud-pill offline" id="cloud-folder-pill">Not Connected</span>
+          </div>
+          <p class="cloud-section-desc">
+            Pick your OneDrive, Google Drive, or Dropbox folder. GameVault stores zipped saves in <code>GameVaultSaves/</code> so your cloud drive syncs them automatically.
+          </p>
+          <div class="cloud-path-box hidden" id="cloud-folder-path"></div>
+          <div class="info-card-actions" id="cloud-detected-folders"></div>
+          <div class="info-card-actions" style="margin-top: 8px;">
+            <button class="steam-blue-btn" id="btn-pick-cloud-folder">Browse Sync Folder</button>
+            <button class="steam-danger-btn hidden" id="btn-clear-cloud-folder">Disconnect Folder</button>
+          </div>
+        </div>
+
+        <!-- Option 2: GitHub Private Cloud -->
+        <div class="cloud-section">
+          <div class="cloud-row">
+            <h3>2. GITHUB PRIVATE CLOUD (WORKS AFTER FULL PC RESET)</h3>
+            <span class="cloud-pill offline" id="cloud-gh-pill">Not Connected</span>
+          </div>
+          <p class="cloud-section-desc">
+            Saves are uploaded to a <strong>Private</strong> repository in your GitHub account. Even after formatting Windows, just sign in here to restore all your game progress.
+            <button class="link-btn" id="btn-open-gh-token">Create GitHub Token (select "repo" scope)</button>
+          </p>
+          <div id="cloud-gh-connected-box" class="hidden">
+            <div class="cloud-path-box" id="cloud-gh-repo-label"></div>
+            <button class="steam-danger-btn" id="btn-disconnect-gh">Disconnect GitHub Cloud</button>
+          </div>
+          <div id="cloud-gh-form" class="cloud-inline-form">
+            <input type="password" id="cloud-gh-token" class="steam-input" placeholder="Paste GitHub Token (ghp_...)" autocomplete="off" />
+            <input type="text" id="cloud-gh-repo" class="steam-input" value="gamevault-cloud-saves" placeholder="Private repo name" />
+            <button class="steam-blue-btn" id="btn-connect-gh">Connect</button>
+          </div>
+        </div>
+
+        <!-- Cloud Backups List (Restore After PC Reset) -->
+        <div class="cloud-section">
+          <div class="cloud-row">
+            <h3>SAVED IN CLOUD (RESTORE ON THIS PC)</h3>
+            <div class="info-card-actions">
+              <button class="steam-ghost-btn" id="btn-refresh-backups">Refresh</button>
+              <button class="steam-blue-btn" id="btn-restore-all-cloud">Restore All Saves</button>
+            </div>
+          </div>
+          <div class="backup-list" id="cloud-backup-list">
+            <div class="sidebar-empty">Connect OneDrive/Google Drive or GitHub Cloud to view backups.</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="steam-ghost-btn" id="btn-cloud-done">Done</button>
       </div>
     </div>
   </div>

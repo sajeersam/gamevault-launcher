@@ -423,6 +423,18 @@ function renderDetailView() {
   el.infoWorkingDir.textContent = game.workingDir;
   el.infoSourceFolder.textContent = game.sourceFolder;
   el.infoType.textContent = game.type.toUpperCase();
+
+  // Cloud Saves detail card
+  const savePathEl = document.getElementById('detail-save-path');
+  const cloudStatusEl = document.getElementById('detail-cloud-status');
+  savePathEl.textContent = game.saveFolderPath || 'Save folder not detected yet — click "Set Save Folder" or "Auto-Detect".';
+  if (game.lastCloudBackup) {
+    cloudStatusEl.textContent = `Backed up ${formatLastPlayed(game.lastCloudBackup)}`;
+    cloudStatusEl.classList.remove('offline');
+  } else {
+    cloudStatusEl.textContent = 'Not backed up yet';
+    cloudStatusEl.classList.add('offline');
+  }
 }
 
 function renderMain() {
@@ -481,6 +493,10 @@ async function triggerLaunch(gameId) {
 function applyState(newState) {
   state.folders = newState.folders || [];
   state.games = newState.games || [];
+  if (newState.cloudConfig) {
+    const dot = document.getElementById('cloud-dot');
+    if (dot) dot.classList.toggle('hidden', !newState.cloudConfig.isConnected);
+  }
   renderMain();
   renderFoldersModalList();
 }
@@ -823,6 +839,243 @@ function wireEvents() {
 
   // Silent update check 3 seconds after launch
   setTimeout(() => runUpdateCheck(true), 3000);
+
+  // ============================================================
+  // Cloud Saves UI & Modal Wiring
+  // ============================================================
+  const cloudModal = document.getElementById('cloud-modal');
+  const cloudDot = document.getElementById('cloud-dot');
+  const autoSyncToggle = document.getElementById('cloud-autosync-toggle');
+  const folderPill = document.getElementById('cloud-folder-pill');
+  const folderPathBox = document.getElementById('cloud-folder-path');
+  const detectedFoldersWrap = document.getElementById('cloud-detected-folders');
+  const btnClearFolder = document.getElementById('btn-clear-cloud-folder');
+  const ghPill = document.getElementById('cloud-gh-pill');
+  const ghConnectedBox = document.getElementById('cloud-gh-connected-box');
+  const ghRepoLabel = document.getElementById('cloud-gh-repo-label');
+  const ghForm = document.getElementById('cloud-gh-form');
+  const ghTokenInput = document.getElementById('cloud-gh-token');
+  const ghRepoInput = document.getElementById('cloud-gh-repo');
+  const backupListEl = document.getElementById('cloud-backup-list');
+
+  function formatBytes(bytes) {
+    if (!bytes) return '0 KB';
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function renderCloudConfigUI(cfg) {
+    if (!cfg) return;
+    cloudDot.classList.toggle('hidden', !cfg.isConnected);
+    autoSyncToggle.checked = cfg.autoSync !== false;
+
+    if (cfg.hasFolder) {
+      folderPill.textContent = 'Connected';
+      folderPill.classList.remove('offline');
+      folderPathBox.textContent = cfg.syncFolder;
+      folderPathBox.classList.remove('hidden');
+      btnClearFolder.classList.remove('hidden');
+    } else {
+      folderPill.textContent = 'Not Connected';
+      folderPill.classList.add('offline');
+      folderPathBox.classList.add('hidden');
+      btnClearFolder.classList.add('hidden');
+    }
+
+    detectedFoldersWrap.innerHTML = '';
+    if (!cfg.hasFolder && Array.isArray(cfg.detectedCloudFolders)) {
+      for (const f of cfg.detectedCloudFolders) {
+        const b = document.createElement('button');
+        b.className = 'steam-ghost-btn';
+        b.textContent = `Use ${f.label}`;
+        b.addEventListener('click', async () => {
+          const updated = await window.gameVault.setSyncFolder(f.path);
+          renderCloudConfigUI(updated);
+          refreshCloudBackups();
+          showToast(`Connected ${f.label} for Cloud Saves!`, 'success');
+        });
+        detectedFoldersWrap.appendChild(b);
+      }
+    }
+
+    if (cfg.hasGitHub) {
+      ghPill.textContent = 'Connected';
+      ghPill.classList.remove('offline');
+      ghRepoLabel.textContent = `Private Repo: ${cfg.githubOwner}/${cfg.githubRepo}`;
+      ghConnectedBox.classList.remove('hidden');
+      ghForm.classList.add('hidden');
+    } else {
+      ghPill.textContent = 'Not Connected';
+      ghPill.classList.add('offline');
+      ghConnectedBox.classList.add('hidden');
+      ghForm.classList.remove('hidden');
+      if (cfg.githubRepo) ghRepoInput.value = cfg.githubRepo;
+    }
+  }
+
+  async function refreshCloudBackups() {
+    backupListEl.innerHTML = '<div class="sidebar-empty">Loading cloud backups...</div>';
+    const res = await window.gameVault.listCloudBackups();
+    if (!res.ok) {
+      backupListEl.innerHTML = `<div class="sidebar-empty">Could not load backups: ${res.error || 'Error'}</div>`;
+      return;
+    }
+    if (!res.backups || res.backups.length === 0) {
+      backupListEl.innerHTML = '<div class="sidebar-empty">No cloud save backups found yet. Play a game or click "Backup Saves Now" on any game.</div>';
+      return;
+    }
+
+    backupListEl.innerHTML = '';
+    for (const item of res.backups) {
+      const row = document.createElement('div');
+      row.className = 'backup-row';
+      const meta = document.createElement('div');
+      meta.className = 'backup-meta';
+      const providers = Array.isArray(item.providers) ? item.providers.join(' + ') : 'Cloud';
+      meta.innerHTML = `<strong>${item.name}</strong><span>${formatLastPlayed(item.updatedAt)} • ${formatBytes(item.sizeBytes)} • ${item.fileCount || 1} files (${providers})</span>`;
+      const btn = document.createElement('button');
+      btn.className = 'steam-blue-btn';
+      btn.textContent = 'Restore';
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        btn.textContent = 'Restoring...';
+        const r = await window.gameVault.restoreCloudSlug(item.slug);
+        btn.disabled = false;
+        btn.textContent = 'Restore';
+        if (r.ok) showToast(`Restored ${item.name} saves to ${r.restoredTo}`, 'success');
+        else showToast(`Restore failed: ${r.error}`, 'error');
+      });
+      row.appendChild(meta);
+      row.appendChild(btn);
+      backupListEl.appendChild(row);
+    }
+  }
+
+  document.getElementById('btn-cloud-saves').addEventListener('click', async () => {
+    cloudModal.classList.remove('hidden');
+    const cfg = await window.gameVault.getCloudConfig();
+    renderCloudConfigUI(cfg);
+    if (cfg.isConnected) refreshCloudBackups();
+  });
+  document.getElementById('close-cloud-modal').addEventListener('click', () => cloudModal.classList.add('hidden'));
+  document.getElementById('btn-cloud-done').addEventListener('click', () => cloudModal.classList.add('hidden'));
+
+  autoSyncToggle.addEventListener('change', async () => {
+    const cfg = await window.gameVault.setAutoSync(autoSyncToggle.checked);
+    renderCloudConfigUI(cfg);
+  });
+
+  document.getElementById('btn-pick-cloud-folder').addEventListener('click', async () => {
+    const res = await window.gameVault.selectSyncFolder();
+    if (!res.canceled && res.cloudConfig) {
+      renderCloudConfigUI(res.cloudConfig);
+      refreshCloudBackups();
+      showToast('Cloud Sync Folder connected!', 'success');
+    }
+  });
+
+  btnClearFolder.addEventListener('click', async () => {
+    const cfg = await window.gameVault.clearSyncFolder();
+    renderCloudConfigUI(cfg);
+    showToast('Cloud Sync Folder disconnected', 'info');
+  });
+
+  document.getElementById('btn-open-gh-token').addEventListener('click', () => {
+    window.gameVault.openExternal('https://github.com/settings/tokens/new?scopes=repo&description=GameVault+Cloud+Saves');
+  });
+
+  document.getElementById('btn-connect-gh').addEventListener('click', async () => {
+    const btn = document.getElementById('btn-connect-gh');
+    btn.disabled = true;
+    btn.textContent = 'Connecting...';
+    const res = await window.gameVault.connectGitHubCloud({
+      token: ghTokenInput.value,
+      repoName: ghRepoInput.value
+    });
+    btn.disabled = false;
+    btn.textContent = 'Connect';
+    if (res.ok) {
+      ghTokenInput.value = '';
+      renderCloudConfigUI(res.cloudConfig);
+      refreshCloudBackups();
+      showToast(`Connected GitHub Private Cloud (${res.owner}/${res.repo})!`, 'success');
+    } else {
+      showToast(`GitHub connection failed: ${res.error}`, 'error');
+    }
+  });
+
+  document.getElementById('btn-disconnect-gh').addEventListener('click', async () => {
+    const cfg = await window.gameVault.disconnectGitHubCloud();
+    renderCloudConfigUI(cfg);
+    showToast('Disconnected GitHub Private Cloud', 'info');
+  });
+
+  document.getElementById('btn-refresh-backups').addEventListener('click', refreshCloudBackups);
+
+  document.getElementById('btn-restore-all-cloud').addEventListener('click', async () => {
+    const btn = document.getElementById('btn-restore-all-cloud');
+    btn.disabled = true;
+    btn.textContent = 'Restoring...';
+    const res = await window.gameVault.restoreAllCloudSaves();
+    btn.disabled = false;
+    btn.textContent = 'Restore All Saves';
+    if (res.ok) {
+      showToast(`Restored saves for ${res.restoredCount}/${res.total} games!`, 'success');
+    } else {
+      showToast(`Restore failed: ${res.error}`, 'error');
+    }
+  });
+
+  // Detail card Cloud Save buttons
+  document.getElementById('detail-set-save-folder-btn').addEventListener('click', async () => {
+    if (!state.selectedGameId) return;
+    const res = await window.gameVault.setGameSaveFolder(state.selectedGameId);
+    if (!res.canceled && res.state) {
+      applyState(res.state);
+      showToast('Game save folder updated', 'success');
+    }
+  });
+
+  document.getElementById('detail-detect-save-btn').addEventListener('click', async () => {
+    if (!state.selectedGameId) return;
+    const res = await window.gameVault.autoDetectSaveFolder(state.selectedGameId);
+    if (res.ok && res.state) {
+      applyState(res.state);
+      showToast(`Detected save folder: ${res.saveFolderPath}`, 'success');
+    } else {
+      showToast('Could not auto-detect save folder — click "Set Save Folder" to choose it manually.', 'info');
+    }
+  });
+
+  document.getElementById('detail-backup-saves-btn').addEventListener('click', async () => {
+    if (!state.selectedGameId) return;
+    showToast('Backing up game saves to cloud...', 'info');
+    const res = await window.gameVault.backupGameSaves(state.selectedGameId);
+    if (res.ok) {
+      if (res.state) applyState(res.state);
+      showToast(`Saves backed up (${res.syncedProviders.join(' + ')})!`, 'success');
+    } else {
+      showToast(res.error || 'Backup failed', 'error');
+    }
+  });
+
+  document.getElementById('detail-restore-saves-btn').addEventListener('click', async () => {
+    if (!state.selectedGameId) return;
+    showToast('Restoring saves from cloud...', 'info');
+    const res = await window.gameVault.restoreGameSaves(state.selectedGameId);
+    if (res.ok) {
+      if (res.state) applyState(res.state);
+      showToast(`Restored saves from ${res.sourceProvider}!`, 'success');
+    } else {
+      showToast(res.error || 'Restore failed', 'error');
+    }
+  });
+
+  window.gameVault.onCloudSyncEvent(async ({ type, message }) => {
+    showToast(message, type === 'error' ? 'error' : 'success');
+    const latest = await window.gameVault.getState();
+    applyState(latest);
+  });
 }
 
 async function init() {
@@ -832,4 +1085,5 @@ async function init() {
 }
 
 init();
+
 
