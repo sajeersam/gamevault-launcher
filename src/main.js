@@ -12,6 +12,8 @@ const {
   discoverModifiedSaveFolder,
   detectLocalCloudFolders,
   isFolderEmpty,
+  getLocalSaveStats,
+  checkCloudConflict,
   ensureGitHubCloudRepo,
   readCloudManifest,
   backupGameSavesToCloud,
@@ -550,7 +552,7 @@ ipcMain.handle('library:add-single-game', async () => {
 });
 
 // Game launch & stop
-ipcMain.handle('game:launch', async (_event, gameId) => {
+ipcMain.handle('game:launch', async (_event, gameId, options = {}) => {
   const state = await buildLibraryState();
   const game = state.games.find((g) => g.id === gameId);
   if (!game) return { ok: false, error: 'Game not found.' };
@@ -559,13 +561,15 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
   const config = loadConfig();
   const cloudCfg = await getFreshCloudConfig(config);
   const meta = config.metadata[gameId] || {};
+  const localSavePath = meta.saveFolderPath || game.saveFolderPath;
 
-  // Auto-restore cloud save before launch if local save folder is missing/empty (e.g. after PC reset)
+  // Pre-launch Cloud Save Sync & Conflict Detection
   if (cloudCfg.autoSync && cloudCfg.isConnected) {
-    const localSavePath = meta.saveFolderPath || game.saveFolderPath;
-    if (!localSavePath || isFolderEmpty(localSavePath)) {
+    const conflictChoice = options && options.conflictChoice;
+    const slug = slugifyGameName(game.name);
+
+    if (conflictChoice === 'use_cloud') {
       try {
-        const slug = slugifyGameName(game.name);
         const restored = await restoreGameSavesFromCloud({
           slug,
           targetSaveFolder: localSavePath,
@@ -574,10 +578,63 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
         });
         if (restored.ok) {
           meta.saveFolderPath = restored.restoredTo;
-          notifyCloudSync('success', `Restored cloud save for ${game.name} from ${restored.sourceProvider}!`, gameId);
+          meta.lastSyncedHash = restored.contentHash || meta.lastSyncedHash;
+          notifyCloudSync('success', `Restored Cloud Save for ${game.name} from ${restored.sourceProvider}!`, gameId);
+        }
+      } catch (err) {
+        return { ok: false, error: `Could not restore Cloud Save: ${err.message}` };
+      }
+    } else if (conflictChoice === 'use_local') {
+      if (localSavePath) {
+        const stats = getLocalSaveStats(localSavePath);
+        if (stats.contentHash) meta.lastSyncedHash = stats.contentHash;
+      }
+    } else {
+      try {
+        const check = await checkCloudConflict({
+          gameName: game.name,
+          saveFolderPath: localSavePath,
+          lastSyncedHash: meta.lastSyncedHash || null,
+          cloudConfig: cloudCfg
+        });
+
+        if (check.status === 'auto_restore') {
+          const restored = await restoreGameSavesFromCloud({
+            slug,
+            targetSaveFolder: check.resolvedPath || localSavePath,
+            cloudConfig: cloudCfg,
+            safetyBackupDir: getSafetySnapshotDir()
+          });
+          if (restored.ok) {
+            meta.saveFolderPath = restored.restoredTo;
+            meta.lastSyncedHash = restored.contentHash || meta.lastSyncedHash;
+            notifyCloudSync('success', `Restored Cloud Save for ${game.name} from ${restored.sourceProvider}!`, gameId);
+          }
+        } else if (check.status === 'conflict') {
+          return {
+            ok: false,
+            needsConflictChoice: true,
+            conflict: {
+              gameId,
+              gameName: game.name,
+              reason: check.reason,
+              cloud: {
+                updatedAt: check.cloudEntry.updatedAt,
+                sizeBytes: check.cloudEntry.sizeBytes,
+                fileCount: check.cloudEntry.fileCount,
+                providers: check.cloudEntry.providers || ['Cloud']
+              },
+              local: {
+                updatedAt: check.localStats.newestMtime,
+                sizeBytes: check.localStats.totalBytes,
+                fileCount: check.localStats.fileCount,
+                path: check.resolvedPath
+              }
+            }
+          };
         }
       } catch {
-        // No cloud backup yet for this game — proceed to launch normally
+        // Offline or network hiccup — proceed with local launch
       }
     }
   }
@@ -648,6 +705,32 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
 
         if (savePath && !isFolderEmpty(savePath)) {
           try {
+            // Anti-Overwrite Guard: prevent a fresh Level-1 save from silently wiping a larger existing Cloud backup
+            const manifest = await readCloudManifest(latestCloud);
+            const existingCloud = manifest.games && manifest.games[slugifyGameName(game.name)];
+            const localStats = getLocalSaveStats(savePath);
+
+            const suspiciousShrink =
+              existingCloud &&
+              existingCloud.sizeBytes > 2048 &&
+              localStats.totalBytes < existingCloud.sizeBytes * 0.4 &&
+              localStats.fileCount < (existingCloud.fileCount || 1);
+
+            const unsyncedOverwrite =
+              existingCloud &&
+              !latestMeta.lastSyncedHash &&
+              existingCloud.contentHash &&
+              existingCloud.contentHash !== localStats.contentHash;
+
+            if (suspiciousShrink || unsyncedOverwrite) {
+              notifyCloudSync(
+                'error',
+                `Protected Cloud Save for ${game.name}: local save looks fresh/smaller than Cloud backup. Open game page to Restore or Backup manually.`,
+                gameId
+              );
+              return;
+            }
+
             const res = await backupGameSavesToCloud({
               game,
               saveFolderPath: savePath,
@@ -657,6 +740,7 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
             const mAfter = cfgAfter.metadata[gameId] || {};
             mAfter.saveFolderPath = savePath;
             mAfter.lastCloudBackup = res.updatedAt;
+            mAfter.lastSyncedHash = res.contentHash || localStats.contentHash;
             cfgAfter.metadata[gameId] = mAfter;
             saveConfig(cfgAfter);
             const prefix = autoDiscovered ? 'Auto-detected save folder & synced' : 'Cloud Save synced for';
@@ -1182,6 +1266,7 @@ ipcMain.handle('game:backup-saves', async (_event, gameId) => {
     const meta = config.metadata[gameId] || {};
     meta.saveFolderPath = saveFolderPath;
     meta.lastCloudBackup = res.updatedAt;
+    if (res.contentHash) meta.lastSyncedHash = res.contentHash;
     config.metadata[gameId] = meta;
     saveConfig(config);
     return { ...res, state: await buildLibraryState() };
@@ -1206,6 +1291,7 @@ ipcMain.handle('game:restore-saves', async (_event, gameId) => {
     const config = loadConfig();
     const meta = config.metadata[gameId] || {};
     meta.saveFolderPath = res.restoredTo;
+    if (res.contentHash) meta.lastSyncedHash = res.contentHash;
     config.metadata[gameId] = meta;
     saveConfig(config);
     return { ...res, state: await buildLibraryState() };

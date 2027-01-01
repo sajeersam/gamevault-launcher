@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('gameVault', {
   addSingleGame: () => ipcRenderer.invoke('library:add-single-game'),
 
   // Game actions
-  launchGame: (gameId) => ipcRenderer.invoke('game:launch', gameId),
+  launchGame: (gameId, options = {}) => ipcRenderer.invoke('game:launch', gameId, options),
   stopGame: (gameId) => ipcRenderer.invoke('game:stop', gameId),
   toggleFavorite: (gameId) => ipcRenderer.invoke('game:toggle-favorite', gameId),
   toggleHidden: (gameId) => ipcRenderer.invoke('game:toggle-hidden', gameId),

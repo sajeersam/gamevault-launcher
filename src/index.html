@@ -462,6 +462,40 @@
     </div>
   </div>
 
+  <!-- Cloud Save Conflict Modal -->
+  <div class="modal-backdrop hidden" id="conflict-modal">
+    <div class="modal-dialog wide">
+      <div class="modal-header">
+        <h2 id="conflict-modal-title">Cloud Save Conflict Detected</h2>
+        <button class="modal-close" id="close-conflict-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc" id="conflict-reason">
+          Your Cloud save and Local save are different. Choose which save you want to play with:
+        </p>
+        <div class="conflict-grid">
+          <div class="conflict-box recommended">
+            <span class="cloud-pill">RECOMMENDED</span>
+            <h3>Cloud Save</h3>
+            <p class="conflict-detail" id="conflict-cloud-info">-</p>
+            <p class="conflict-hint">Restores your previous cloud progress before launching (a local safety snapshot is kept).</p>
+            <button class="steam-blue-btn" id="btn-conflict-use-cloud">Download Cloud Save &amp; Play</button>
+          </div>
+          <div class="conflict-box">
+            <span class="cloud-pill offline">THIS PC</span>
+            <h3>Local Save</h3>
+            <p class="conflict-detail" id="conflict-local-info">-</p>
+            <p class="conflict-hint">Keeps the files currently on this computer and launches the game.</p>
+            <button class="steam-ghost-btn" id="btn-conflict-use-local">Keep Local Save &amp; Play</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="steam-ghost-btn" id="btn-conflict-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 

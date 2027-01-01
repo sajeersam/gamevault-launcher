@@ -346,6 +346,103 @@ function isFolderEmpty(dirPath) {
   }
 }
 
+/**
+ * Computes deterministic content hash, file count, total bytes, and newest mtime for a save folder.
+ */
+function getLocalSaveStats(saveFolderPath) {
+  if (!saveFolderPath || !fs.existsSync(saveFolderPath)) {
+    return { exists: false, empty: true, fileCount: 0, totalBytes: 0, newestMtime: 0, contentHash: null };
+  }
+
+  const files = [];
+  function walk(dir, prefix) {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        walk(full, rel);
+      } else if (e.isFile()) {
+        try {
+          const stat = fs.statSync(full);
+          if (stat.size <= 45 * 1024 * 1024) {
+            files.push({ full, rel, size: stat.size, mtimeMs: stat.mtimeMs });
+          }
+        } catch {}
+      }
+    }
+  }
+
+  walk(saveFolderPath, '');
+  if (files.length === 0) {
+    return { exists: true, empty: true, fileCount: 0, totalBytes: 0, newestMtime: 0, contentHash: null };
+  }
+
+  files.sort((a, b) => a.rel.localeCompare(b.rel));
+  const hash = crypto.createHash('sha256');
+  let totalBytes = 0;
+  let newestMtime = 0;
+  for (const f of files) {
+    totalBytes += f.size;
+    if (f.mtimeMs > newestMtime) newestMtime = f.mtimeMs;
+    hash.update(f.rel + '\0');
+    try { hash.update(fs.readFileSync(f.full)); } catch {}
+  }
+
+  return {
+    exists: true,
+    empty: false,
+    fileCount: files.length,
+    totalBytes,
+    newestMtime,
+    contentHash: hash.digest('hex')
+  };
+}
+
+/**
+ * Compares local save state against Cloud Manifest before launching a game.
+ * Returns status: 'no_cloud' | 'auto_restore' | 'in_sync' | 'local_newer' | 'conflict'
+ */
+async function checkCloudConflict({ gameName, saveFolderPath, lastSyncedHash, cloudConfig }) {
+  const manifest = await readCloudManifest(cloudConfig);
+  const slug = slugifyGameName(gameName);
+  const cloudEntry = manifest.games && manifest.games[slug];
+  if (!cloudEntry) {
+    return { status: 'no_cloud', slug };
+  }
+
+  const resolvedPath = saveFolderPath || (cloudEntry.portableSavePath ? fromPortablePath(cloudEntry.portableSavePath) : null);
+  const localStats = getLocalSaveStats(resolvedPath);
+
+  if (!localStats.exists || localStats.empty) {
+    return { status: 'auto_restore', slug, cloudEntry, localStats, resolvedPath };
+  }
+
+  if (cloudEntry.contentHash && localStats.contentHash === cloudEntry.contentHash) {
+    return { status: 'in_sync', slug, cloudEntry, localStats, resolvedPath };
+  }
+
+  // Conflict cases:
+  // 1. Fresh PC / never synced from this GameVault install, yet both Cloud and Local have saves
+  // 2. Cloud backup is newer than local files
+  // 3. Cloud backup changed since this PC last synced (e.g., played on another PC)
+  const freshInstallWithLocalSave = !lastSyncedHash;
+  const cloudIsNewer = (cloudEntry.updatedAt || 0) > (localStats.newestMtime || 0) + 5000;
+  const cloudChangedElsewhere = Boolean(lastSyncedHash && cloudEntry.contentHash && lastSyncedHash !== cloudEntry.contentHash);
+
+  if (freshInstallWithLocalSave || cloudIsNewer || cloudChangedElsewhere) {
+    const reason = freshInstallWithLocalSave
+      ? 'This PC has a local save that has not been synced with your Cloud save yet (possible fresh install or reset).'
+      : cloudIsNewer
+      ? 'Your Cloud save is newer than the local save on this PC.'
+      : 'Your Cloud save was updated on another PC or session.';
+    return { status: 'conflict', slug, cloudEntry, localStats, resolvedPath, reason };
+  }
+
+  return { status: 'local_newer', slug, cloudEntry, localStats, resolvedPath };
+}
+
 // ============================================================
 // GitHub Private Repository Cloud API
 // ============================================================
@@ -501,6 +598,7 @@ async function backupGameSavesToCloud({ game, saveFolderPath, cloudConfig }) {
   }
 
   const slug = slugifyGameName(game.name);
+  const localStats = getLocalSaveStats(saveFolderPath);
   const packed = packSaveFolderToBuffer(saveFolderPath);
   const now = Date.now();
   const entryMeta = {
@@ -511,6 +609,7 @@ async function backupGameSavesToCloud({ game, saveFolderPath, cloudConfig }) {
     fileCount: packed.fileCount,
     sizeBytes: packed.sizeBytes,
     sha256: packed.sha256,
+    contentHash: localStats.contentHash,
     updatedAt: now,
     zipFile: `saves/${slug}.zip`
   };
@@ -518,10 +617,23 @@ async function backupGameSavesToCloud({ game, saveFolderPath, cloudConfig }) {
   const syncedProviders = [];
   const errors = [];
 
-  // 1. Sync to Direct Google Drive
+  // 1. Sync to Direct Google Drive (keep rolling _prev.zip backup copy before overwriting)
   if (hasGoogleDrive) {
     try {
       const folderId = cloudConfig.googleFolderId || (await ensureGameVaultDriveFolder(cloudConfig.googleDriveAccessToken));
+      try {
+        const prevFile = await driveDownloadFileByName(cloudConfig.googleDriveAccessToken, folderId, `${slug}.zip`);
+        if (prevFile.exists && prevFile.buffer && prevFile.buffer.length > 0) {
+          await driveUploadOrUpdateFile(
+            cloudConfig.googleDriveAccessToken,
+            folderId,
+            `${slug}_prev.zip`,
+            prevFile.buffer,
+            'application/zip'
+          );
+        }
+      } catch {}
+
       await driveUploadOrUpdateFile(
         cloudConfig.googleDriveAccessToken,
         folderId,
@@ -550,13 +662,17 @@ async function backupGameSavesToCloud({ game, saveFolderPath, cloudConfig }) {
     }
   }
 
-  // 2. Sync to OneDrive / Google Drive / Local Sync Folder
+  // 2. Sync to OneDrive / Google Drive / Local Sync Folder (keep _prev.zip backup)
   if (hasFolder) {
     try {
       const rootDir = path.join(cloudConfig.syncFolder, 'GameVaultSaves');
       const savesDir = path.join(rootDir, 'saves');
       fs.mkdirSync(savesDir, { recursive: true });
-      fs.writeFileSync(path.join(savesDir, `${slug}.zip`), packed.buffer);
+      const targetZip = path.join(savesDir, `${slug}.zip`);
+      if (fs.existsSync(targetZip)) {
+        try { fs.copyFileSync(targetZip, path.join(savesDir, `${slug}_prev.zip`)); } catch {}
+      }
+      fs.writeFileSync(targetZip, packed.buffer);
 
       const mPath = path.join(rootDir, 'manifest.json');
       let manifest = { version: 1, games: {} };
@@ -623,6 +739,7 @@ async function backupGameSavesToCloud({ game, saveFolderPath, cloudConfig }) {
     updatedAt: now,
     fileCount: packed.fileCount,
     sizeBytes: packed.sizeBytes,
+    contentHash: localStats.contentHash,
     syncedProviders,
     warnings: errors
   };
@@ -682,11 +799,13 @@ async function restoreGameSavesFromCloud({ slug, targetSaveFolder, cloudConfig, 
   }
 
   const result = restoreSaveBufferToFolder(zipBuffer, resolvedTarget, safetyBackupDir, slug);
+  const restoredStats = getLocalSaveStats(result.restoredTo);
   return {
     ok: true,
     sourceProvider,
     restoredTo: result.restoredTo,
-    entryCount: result.entryCount
+    entryCount: result.entryCount,
+    contentHash: restoredStats.contentHash
   };
 }
 
@@ -700,6 +819,8 @@ module.exports = {
   packSaveFolderToBuffer,
   restoreSaveBufferToFolder,
   isFolderEmpty,
+  getLocalSaveStats,
+  checkCloudConflict,
   ensureGitHubCloudRepo,
   readCloudManifest,
   backupGameSavesToCloud,

@@ -473,7 +473,27 @@ function openLibraryHome() {
   renderMain();
 }
 
-async function triggerLaunch(gameId) {
+let pendingConflict = null;
+
+function openConflictModal(conflict) {
+  pendingConflict = conflict;
+  const fmtSize = (b) => (!b ? '0 KB' : b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / (1024 * 1024)).toFixed(1)} MB`);
+  document.getElementById('conflict-modal-title').textContent = `Cloud Save Conflict — ${conflict.gameName}`;
+  document.getElementById('conflict-reason').textContent = conflict.reason || 'Your Cloud save and Local save are different.';
+  const providers = Array.isArray(conflict.cloud.providers) ? conflict.cloud.providers.join(' + ') : 'Cloud';
+  document.getElementById('conflict-cloud-info').textContent =
+    `${formatLastPlayed(conflict.cloud.updatedAt)} • ${fmtSize(conflict.cloud.sizeBytes)} • ${conflict.cloud.fileCount || 1} files (${providers})`;
+  document.getElementById('conflict-local-info').textContent =
+    `${formatLastPlayed(conflict.local.updatedAt)} • ${fmtSize(conflict.local.sizeBytes)} • ${conflict.local.fileCount || 1} files`;
+  document.getElementById('conflict-modal').classList.remove('hidden');
+}
+
+function closeConflictModal() {
+  document.getElementById('conflict-modal').classList.add('hidden');
+  pendingConflict = null;
+}
+
+async function triggerLaunch(gameId, options = {}) {
   const game = state.games.find((g) => g.id === gameId);
   if (!game) return;
 
@@ -483,10 +503,18 @@ async function triggerLaunch(gameId) {
     return;
   }
 
-  showToast(`Launching ${game.name}...`, 'success');
-  const res = await window.gameVault.launchGame(gameId);
-  if (!res.ok) {
-    showToast(`Could not launch ${game.name}: ${res.error || 'Unknown error'}`, 'error');
+  if (!options.conflictChoice) {
+    showToast(`Checking Cloud Saves & launching ${game.name}...`, 'info');
+  }
+  const res = await window.gameVault.launchGame(gameId, options);
+  if (res && res.needsConflictChoice && res.conflict) {
+    openConflictModal(res.conflict);
+    return;
+  }
+  if (res && res.ok) {
+    showToast(`Launching ${game.name}...`, 'success');
+  } else {
+    showToast(`Could not launch ${game.name}: ${(res && res.error) || 'Unknown error'}`, 'error');
   }
 }
 
@@ -1134,6 +1162,23 @@ function wireEvents() {
     } else {
       showToast(res.error || 'Restore failed', 'error');
     }
+  });
+
+  // Cloud Save Conflict Modal buttons
+  document.getElementById('close-conflict-modal').addEventListener('click', closeConflictModal);
+  document.getElementById('btn-conflict-cancel').addEventListener('click', closeConflictModal);
+  document.getElementById('btn-conflict-use-cloud').addEventListener('click', async () => {
+    if (!pendingConflict) return;
+    const id = pendingConflict.gameId;
+    closeConflictModal();
+    showToast('Downloading Cloud Save & launching...', 'info');
+    await triggerLaunch(id, { conflictChoice: 'use_cloud' });
+  });
+  document.getElementById('btn-conflict-use-local').addEventListener('click', async () => {
+    if (!pendingConflict) return;
+    const id = pendingConflict.gameId;
+    closeConflictModal();
+    await triggerLaunch(id, { conflictChoice: 'use_local' });
   });
 
   window.gameVault.onCloudSyncEvent(async ({ type, message }) => {
