@@ -856,6 +856,12 @@ function wireEvents() {
   const ghForm = document.getElementById('cloud-gh-form');
   const ghTokenInput = document.getElementById('cloud-gh-token');
   const ghRepoInput = document.getElementById('cloud-gh-repo');
+  const gdPill = document.getElementById('cloud-gd-pill');
+  const gdConnectedBox = document.getElementById('cloud-gd-connected-box');
+  const gdEmailLabel = document.getElementById('cloud-gd-email-label');
+  const gdForm = document.getElementById('cloud-gd-form');
+  const gdClientIdInput = document.getElementById('cloud-gd-client-id');
+  const gdClientSecretInput = document.getElementById('cloud-gd-client-secret');
   const backupListEl = document.getElementById('cloud-backup-list');
 
   function formatBytes(bytes) {
@@ -868,6 +874,22 @@ function wireEvents() {
     if (!cfg) return;
     cloudDot.classList.toggle('hidden', !cfg.isConnected);
     autoSyncToggle.checked = cfg.autoSync !== false;
+
+    if (cfg.hasGoogleDrive) {
+      gdPill.textContent = 'Connected';
+      gdPill.classList.remove('offline');
+      gdEmailLabel.textContent = `Signed in: ${cfg.googleEmail || 'Google Drive'} → Google Drive / GameVaultSaves`;
+      gdConnectedBox.classList.remove('hidden');
+      gdForm.classList.add('hidden');
+    } else {
+      gdPill.textContent = 'Not Connected';
+      gdPill.classList.add('offline');
+      gdConnectedBox.classList.add('hidden');
+      gdForm.classList.remove('hidden');
+      if (cfg.googleClientId && !gdClientIdInput.value) {
+        gdClientIdInput.value = cfg.googleClientId;
+      }
+    }
 
     if (cfg.hasFolder) {
       folderPill.textContent = 'Connected';
@@ -978,6 +1000,49 @@ function wireEvents() {
     const cfg = await window.gameVault.clearSyncFolder();
     renderCloudConfigUI(cfg);
     showToast('Cloud Sync Folder disconnected', 'info');
+  });
+
+  document.getElementById('btn-open-gd-console').addEventListener('click', () => {
+    window.gameVault.openExternal('https://console.cloud.google.com/apis/credentials');
+  });
+
+  document.getElementById('btn-import-gd-json').addEventListener('click', async () => {
+    const res = await window.gameVault.importGoogleCredentialsJson();
+    if (res.canceled) return;
+    if (res.ok) {
+      gdClientIdInput.value = res.clientId || '';
+      gdClientSecretInput.value = '';
+      if (res.cloudConfig) renderCloudConfigUI(res.cloudConfig);
+      showToast('Imported Google credentials! Now click "Sign in with Google Drive".', 'success');
+    } else {
+      showToast(res.error || 'Failed to import JSON', 'error');
+    }
+  });
+
+  document.getElementById('btn-connect-gd').addEventListener('click', async () => {
+    const btn = document.getElementById('btn-connect-gd');
+    btn.disabled = true;
+    btn.textContent = 'Waiting for browser sign-in...';
+    const res = await window.gameVault.connectGoogleDrive({
+      clientId: gdClientIdInput.value,
+      clientSecret: gdClientSecretInput.value
+    });
+    btn.disabled = false;
+    btn.textContent = 'Sign in with Google Drive';
+    if (res.ok) {
+      gdClientSecretInput.value = '';
+      renderCloudConfigUI(res.cloudConfig);
+      refreshCloudBackups();
+      showToast(`Connected Google Drive (${res.email})!`, 'success');
+    } else {
+      showToast(`Google Drive sign-in failed: ${res.error}`, 'error');
+    }
+  });
+
+  document.getElementById('btn-disconnect-gd').addEventListener('click', async () => {
+    const cfg = await window.gameVault.disconnectGoogleDrive();
+    renderCloudConfigUI(cfg);
+    showToast('Disconnected Google Drive', 'info');
   });
 
   document.getElementById('btn-open-gh-token').addEventListener('click', () => {

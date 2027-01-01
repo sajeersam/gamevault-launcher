@@ -360,14 +360,40 @@
           <span>Auto-backup saves when a game closes &amp; auto-restore if saves are missing (after PC reset)</span>
         </label>
 
-        <!-- Option 1: OneDrive / Google Drive Folder -->
+        <!-- Option 1: Direct Google Drive Sign-In -->
         <div class="cloud-section">
           <div class="cloud-row">
-            <h3>1. ONEDRIVE / GOOGLE DRIVE / SYNC FOLDER</h3>
+            <h3>1. GOOGLE DRIVE CLOUD (DIRECT SIGN-IN)</h3>
+            <span class="cloud-pill offline" id="cloud-gd-pill">Not Connected</span>
+          </div>
+          <p class="cloud-section-desc">
+            Uploads saves directly into a <code>GameVaultSaves</code> folder in your Google Drive (no Google Drive desktop app needed).
+            <button class="link-btn" id="btn-open-gd-console">Get free OAuth Client JSON from Google Cloud</button>
+          </p>
+          <div id="cloud-gd-connected-box" class="hidden">
+            <div class="cloud-path-box" id="cloud-gd-email-label"></div>
+            <button class="steam-danger-btn" id="btn-disconnect-gd">Disconnect Google Drive</button>
+          </div>
+          <div id="cloud-gd-form">
+            <div class="cloud-inline-form">
+              <input type="text" id="cloud-gd-client-id" class="steam-input" placeholder="Google OAuth Client ID (....apps.googleusercontent.com)" autocomplete="off" />
+              <input type="password" id="cloud-gd-client-secret" class="steam-input" placeholder="Client Secret (optional if imported)" autocomplete="off" />
+            </div>
+            <div class="info-card-actions" style="margin-top: 8px;">
+              <button class="steam-blue-btn" id="btn-connect-gd">Sign in with Google Drive</button>
+              <button class="steam-ghost-btn" id="btn-import-gd-json">Import credentials.json</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Option 2: OneDrive / Google Drive Desktop Folder -->
+        <div class="cloud-section">
+          <div class="cloud-row">
+            <h3>2. ONEDRIVE / GOOGLE DRIVE DESKTOP SYNC FOLDER</h3>
             <span class="cloud-pill offline" id="cloud-folder-pill">Not Connected</span>
           </div>
           <p class="cloud-section-desc">
-            Pick your OneDrive, Google Drive, or Dropbox folder. GameVault stores zipped saves in <code>GameVaultSaves/</code> so your cloud drive syncs them automatically.
+            If you use Windows OneDrive or Google Drive for Desktop, pick that folder (e.g. <code>OneDrive</code> or <code>G:\My Drive</code>) to sync saves automatically.
           </p>
           <div class="cloud-path-box hidden" id="cloud-folder-path"></div>
           <div class="info-card-actions" id="cloud-detected-folders"></div>
@@ -377,10 +403,10 @@
           </div>
         </div>
 
-        <!-- Option 2: GitHub Private Cloud -->
+        <!-- Option 3: GitHub Private Cloud -->
         <div class="cloud-section">
           <div class="cloud-row">
-            <h3>2. GITHUB PRIVATE CLOUD (WORKS AFTER FULL PC RESET)</h3>
+            <h3>3. GITHUB PRIVATE CLOUD (WORKS AFTER FULL PC RESET)</h3>
             <span class="cloud-pill offline" id="cloud-gh-pill">Not Connected</span>
           </div>
           <p class="cloud-section-desc">

@@ -16,6 +16,11 @@ const {
   backupGameSavesToCloud,
   restoreGameSavesFromCloud
 } = require('./cloudSync');
+const {
+  signInWithGoogleDrive,
+  refreshGoogleAccessToken,
+  ensureGameVaultDriveFolder
+} = require('./googleDrive');
 
 const GITHUB_REPO = 'sajeersam/gamevault-launcher';
 let mainWindow = null;
@@ -69,7 +74,14 @@ function loadConfig() {
       syncFolder: '',
       githubOwner: '',
       githubRepo: 'gamevault-cloud-saves',
-      githubTokenStored: ''
+      githubTokenStored: '',
+      googleClientId: '',
+      googleClientSecretStored: '',
+      googleAccessTokenStored: '',
+      googleRefreshTokenStored: '',
+      googleExpiresAt: 0,
+      googleEmail: '',
+      googleFolderId: ''
     }
   };
   try {
@@ -92,16 +104,53 @@ function loadConfig() {
 function getResolvedCloudConfig(config = loadConfig()) {
   const cs = config.cloudSync || {};
   const githubToken = decryptSecret(cs.githubTokenStored || '');
+  const googleClientSecret = decryptSecret(cs.googleClientSecretStored || '');
+  const googleDriveAccessToken = decryptSecret(cs.googleAccessTokenStored || '');
+  const googleRefreshToken = decryptSecret(cs.googleRefreshTokenStored || '');
+  const hasGoogleDrive = Boolean(googleDriveAccessToken || googleRefreshToken);
+  const hasGitHub = Boolean(githubToken && cs.githubOwner && cs.githubRepo);
+  const hasFolder = Boolean(cs.syncFolder);
+
   return {
     autoSync: cs.autoSync !== false,
     syncFolder: cs.syncFolder || '',
     githubOwner: cs.githubOwner || '',
     githubRepo: cs.githubRepo || 'gamevault-cloud-saves',
     githubToken,
-    hasGitHub: Boolean(githubToken && cs.githubOwner && cs.githubRepo),
-    hasFolder: Boolean(cs.syncFolder),
-    isConnected: Boolean((githubToken && cs.githubOwner && cs.githubRepo) || cs.syncFolder)
+    googleClientId: cs.googleClientId || '',
+    googleClientSecret,
+    googleDriveAccessToken,
+    googleRefreshToken,
+    googleExpiresAt: cs.googleExpiresAt || 0,
+    googleEmail: cs.googleEmail || '',
+    googleFolderId: cs.googleFolderId || '',
+    hasGoogleDrive,
+    hasGitHub,
+    hasFolder,
+    isConnected: Boolean(hasGoogleDrive || hasGitHub || hasFolder)
   };
+}
+
+async function getFreshCloudConfig(config = loadConfig()) {
+  const resolved = getResolvedCloudConfig(config);
+  if (resolved.hasGoogleDrive && resolved.googleRefreshToken && Date.now() >= (resolved.googleExpiresAt || 0)) {
+    try {
+      const refreshed = await refreshGoogleAccessToken({
+        clientId: resolved.googleClientId,
+        clientSecret: resolved.googleClientSecret,
+        refreshToken: resolved.googleRefreshToken
+      });
+      resolved.googleDriveAccessToken = refreshed.accessToken;
+      resolved.googleExpiresAt = refreshed.expiresAt;
+      const latestCfg = loadConfig();
+      latestCfg.cloudSync.googleAccessTokenStored = encryptSecret(refreshed.accessToken);
+      latestCfg.cloudSync.googleExpiresAt = refreshed.expiresAt;
+      saveConfig(latestCfg);
+    } catch (err) {
+      console.warn('Google Drive token refresh failed:', err.message);
+    }
+  }
+  return resolved;
 }
 
 function getSanitizedCloudConfig(config = loadConfig()) {
@@ -111,6 +160,9 @@ function getSanitizedCloudConfig(config = loadConfig()) {
     syncFolder: r.syncFolder,
     githubOwner: r.githubOwner,
     githubRepo: r.githubRepo,
+    googleClientId: r.googleClientId,
+    googleEmail: r.googleEmail,
+    hasGoogleDrive: r.hasGoogleDrive,
     hasGitHub: r.hasGitHub,
     hasFolder: r.hasFolder,
     isConnected: r.isConnected,
@@ -504,7 +556,7 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
   if (runningGames.has(gameId)) return { ok: false, error: 'Game is already running.' };
 
   const config = loadConfig();
-  const cloudCfg = getResolvedCloudConfig(config);
+  const cloudCfg = await getFreshCloudConfig(config);
   const meta = config.metadata[gameId] || {};
 
   // Auto-restore cloud save before launch if local save folder is missing/empty (e.g. after PC reset)
@@ -570,7 +622,7 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
       notifyGameStatus(gameId, false, latestMeta.playTimeSec, latestMeta.lastPlayed);
 
       // Auto-backup saves to Cloud when the game closes
-      const latestCloud = getResolvedCloudConfig(latestCfg);
+      const latestCloud = await getFreshCloudConfig(latestCfg);
       const savePath = latestMeta.saveFolderPath || detectSaveFolder(game.name, game.workingDir);
       if (latestCloud.autoSync && latestCloud.isConnected && savePath && !isFolderEmpty(savePath)) {
         try {
@@ -917,8 +969,92 @@ ipcMain.handle('cloud:disconnect-github', () => {
   return getSanitizedCloudConfig(config);
 });
 
+ipcMain.handle('cloud:import-google-json', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Import Google OAuth credentials.json',
+    properties: ['openFile'],
+    filters: [{ name: 'JSON Files', extensions: ['json'] }]
+  });
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true };
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(result.filePaths[0], 'utf8'));
+    const block = raw.installed || raw.web || raw;
+    if (!block.client_id) {
+      return { ok: false, error: 'Invalid Google credentials JSON (missing client_id).' };
+    }
+    const config = loadConfig();
+    config.cloudSync.googleClientId = String(block.client_id).trim();
+    if (block.client_secret) {
+      config.cloudSync.googleClientSecretStored = encryptSecret(String(block.client_secret).trim());
+    }
+    saveConfig(config);
+    return {
+      ok: true,
+      clientId: config.cloudSync.googleClientId,
+      hasSecret: Boolean(block.client_secret),
+      cloudConfig: getSanitizedCloudConfig(config)
+    };
+  } catch (err) {
+    return { ok: false, error: 'Could not read JSON: ' + err.message };
+  }
+});
+
+ipcMain.handle('cloud:connect-google-drive', async (_event, { clientId, clientSecret }) => {
+  const config = loadConfig();
+  const resolvedId = String(clientId || config.cloudSync.googleClientId || '').trim();
+  const resolvedSecret = String(clientSecret || '').trim() || decryptSecret(config.cloudSync.googleClientSecretStored || '');
+
+  if (!resolvedId) {
+    return { ok: false, error: 'Please paste your Google OAuth Client ID or click "Import credentials.json" first.' };
+  }
+
+  try {
+    const tokens = await signInWithGoogleDrive({
+      clientId: resolvedId,
+      clientSecret: resolvedSecret,
+      openUrlFn: (url) => shell.openExternal(url)
+    });
+
+    const folderId = await ensureGameVaultDriveFolder(tokens.accessToken);
+    const latest = loadConfig();
+    latest.cloudSync.googleClientId = resolvedId;
+    if (resolvedSecret) {
+      latest.cloudSync.googleClientSecretStored = encryptSecret(resolvedSecret);
+    }
+    latest.cloudSync.googleAccessTokenStored = encryptSecret(tokens.accessToken);
+    if (tokens.refreshToken) {
+      latest.cloudSync.googleRefreshTokenStored = encryptSecret(tokens.refreshToken);
+    }
+    latest.cloudSync.googleExpiresAt = tokens.expiresAt;
+    latest.cloudSync.googleEmail = tokens.email;
+    latest.cloudSync.googleFolderId = folderId;
+    saveConfig(latest);
+
+    return {
+      ok: true,
+      email: tokens.email,
+      cloudConfig: getSanitizedCloudConfig(latest)
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('cloud:disconnect-google-drive', () => {
+  const config = loadConfig();
+  config.cloudSync.googleAccessTokenStored = '';
+  config.cloudSync.googleRefreshTokenStored = '';
+  config.cloudSync.googleExpiresAt = 0;
+  config.cloudSync.googleEmail = '';
+  config.cloudSync.googleFolderId = '';
+  saveConfig(config);
+  return getSanitizedCloudConfig(config);
+});
+
 ipcMain.handle('cloud:list-backups', async () => {
-  const cloudCfg = getResolvedCloudConfig();
+  const cloudCfg = await getFreshCloudConfig();
   if (!cloudCfg.isConnected) {
     return { ok: true, backups: [] };
   }
@@ -932,7 +1068,7 @@ ipcMain.handle('cloud:list-backups', async () => {
 });
 
 ipcMain.handle('cloud:restore-by-slug', async (_event, slug) => {
-  const cloudCfg = getResolvedCloudConfig();
+  const cloudCfg = await getFreshCloudConfig();
   try {
     const res = await restoreGameSavesFromCloud({
       slug,
@@ -947,7 +1083,7 @@ ipcMain.handle('cloud:restore-by-slug', async (_event, slug) => {
 });
 
 ipcMain.handle('cloud:restore-all', async () => {
-  const cloudCfg = getResolvedCloudConfig();
+  const cloudCfg = await getFreshCloudConfig();
   if (!cloudCfg.isConnected) {
     return { ok: false, error: 'No cloud sync provider is connected.' };
   }
@@ -1015,7 +1151,7 @@ ipcMain.handle('game:backup-saves', async (_event, gameId) => {
     return { ok: false, error: 'Save folder not found. Click "Set Save Folder" first.' };
   }
 
-  const cloudCfg = getResolvedCloudConfig();
+  const cloudCfg = await getFreshCloudConfig();
   try {
     const res = await backupGameSavesToCloud({ game, saveFolderPath, cloudConfig: cloudCfg });
     const config = loadConfig();
@@ -1035,7 +1171,7 @@ ipcMain.handle('game:restore-saves', async (_event, gameId) => {
   const game = state.games.find((g) => g.id === gameId);
   if (!game) return { ok: false, error: 'Game not found.' };
 
-  const cloudCfg = getResolvedCloudConfig();
+  const cloudCfg = await getFreshCloudConfig();
   try {
     const res = await restoreGameSavesFromCloud({
       slug: slugifyGameName(game.name),
@@ -1053,5 +1189,6 @@ ipcMain.handle('game:restore-saves', async (_event, gameId) => {
     return { ok: false, error: err.message };
   }
 });
+
 
 

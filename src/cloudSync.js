@@ -4,6 +4,11 @@ const os = require('os');
 const crypto = require('crypto');
 const https = require('https');
 const AdmZip = require('adm-zip');
+const {
+  ensureGameVaultDriveFolder,
+  driveUploadOrUpdateFile,
+  driveDownloadFileByName
+} = require('./googleDrive');
 
 // ============================================================
 // Portable Path Placeholders (survives PC reset / new username)
@@ -317,10 +322,23 @@ async function githubPutFile(token, owner, repo, filePath, buffer, message) {
 }
 
 // ============================================================
-// Unified Cloud Sync Operations (Folder + GitHub Private Cloud)
+// Unified Cloud Sync Operations (Google Drive + Folder + GitHub)
 // ============================================================
 async function readCloudManifest(cloudConfig) {
   const merged = { version: 1, games: {} };
+
+  function mergeGames(gamesObj, providerName) {
+    if (!gamesObj || typeof gamesObj !== 'object') return;
+    for (const [slug, info] of Object.entries(gamesObj)) {
+      const existing = merged.games[slug];
+      if (!existing || (info.updatedAt || 0) >= (existing.updatedAt || 0)) {
+        const providers = existing ? Array.from(new Set([...existing.providers, providerName])) : [providerName];
+        merged.games[slug] = { ...info, providers };
+      } else {
+        existing.providers = Array.from(new Set([...existing.providers, providerName]));
+      }
+    }
+  }
 
   // 1. Read from Local/OneDrive/Google Drive sync folder
   if (cloudConfig.syncFolder && fs.existsSync(cloudConfig.syncFolder)) {
@@ -328,35 +346,35 @@ async function readCloudManifest(cloudConfig) {
     if (fs.existsSync(mPath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(mPath, 'utf8'));
-        if (parsed && parsed.games) {
-          for (const [slug, info] of Object.entries(parsed.games)) {
-            merged.games[slug] = { ...info, providers: ['folder'] };
-          }
-        }
+        mergeGames(parsed && parsed.games, 'Cloud Folder');
       } catch {}
     }
   }
 
-  // 2. Read from GitHub Private Cloud
+  // 2. Read from Direct Google Drive API
+  if (cloudConfig.googleDriveAccessToken) {
+    try {
+      const folderId = cloudConfig.googleFolderId || (await ensureGameVaultDriveFolder(cloudConfig.googleDriveAccessToken));
+      const file = await driveDownloadFileByName(cloudConfig.googleDriveAccessToken, folderId, 'manifest.json');
+      if (file.exists && file.buffer) {
+        const parsed = JSON.parse(file.buffer.toString('utf8'));
+        mergeGames(parsed && parsed.games, 'Google Drive');
+      }
+    } catch {
+      // Offline or token issue
+    }
+  }
+
+  // 3. Read from GitHub Private Cloud
   if (cloudConfig.githubToken && cloudConfig.githubOwner && cloudConfig.githubRepo) {
     try {
       const file = await githubGetFile(cloudConfig.githubToken, cloudConfig.githubOwner, cloudConfig.githubRepo, 'manifest.json');
       if (file.exists && file.buffer) {
         const parsed = JSON.parse(file.buffer.toString('utf8'));
-        if (parsed && parsed.games) {
-          for (const [slug, info] of Object.entries(parsed.games)) {
-            const existing = merged.games[slug];
-            if (!existing || (info.updatedAt || 0) >= (existing.updatedAt || 0)) {
-              const providers = existing ? Array.from(new Set([...existing.providers, 'github'])) : ['github'];
-              merged.games[slug] = { ...info, providers };
-            } else {
-              existing.providers = Array.from(new Set([...existing.providers, 'github']));
-            }
-          }
-        }
+        mergeGames(parsed && parsed.games, 'GitHub Cloud');
       }
     } catch {
-      // Offline or token issue — keep folder manifest
+      // Offline or token issue
     }
   }
 
@@ -365,9 +383,10 @@ async function readCloudManifest(cloudConfig) {
 
 async function backupGameSavesToCloud({ game, saveFolderPath, cloudConfig }) {
   const hasFolder = Boolean(cloudConfig.syncFolder);
+  const hasGoogleDrive = Boolean(cloudConfig.googleDriveAccessToken);
   const hasGitHub = Boolean(cloudConfig.githubToken && cloudConfig.githubOwner && cloudConfig.githubRepo);
-  if (!hasFolder && !hasGitHub) {
-    throw new Error('No Cloud Sync provider configured. Open Cloud Saves settings to connect OneDrive/Google Drive or GitHub.');
+  if (!hasFolder && !hasGoogleDrive && !hasGitHub) {
+    throw new Error('No Cloud Sync provider configured. Open Cloud Saves settings to connect Google Drive, OneDrive, or GitHub.');
   }
 
   const slug = slugifyGameName(game.name);
@@ -388,7 +407,39 @@ async function backupGameSavesToCloud({ game, saveFolderPath, cloudConfig }) {
   const syncedProviders = [];
   const errors = [];
 
-  // 1. Sync to OneDrive / Google Drive / Local Sync Folder
+  // 1. Sync to Direct Google Drive
+  if (hasGoogleDrive) {
+    try {
+      const folderId = cloudConfig.googleFolderId || (await ensureGameVaultDriveFolder(cloudConfig.googleDriveAccessToken));
+      await driveUploadOrUpdateFile(
+        cloudConfig.googleDriveAccessToken,
+        folderId,
+        `${slug}.zip`,
+        packed.buffer,
+        'application/zip'
+      );
+
+      let manifest = { version: 1, games: {} };
+      const existingManifest = await driveDownloadFileByName(cloudConfig.googleDriveAccessToken, folderId, 'manifest.json');
+      if (existingManifest.exists && existingManifest.buffer) {
+        try { manifest = JSON.parse(existingManifest.buffer.toString('utf8')); } catch {}
+      }
+      manifest.games = manifest.games || {};
+      manifest.games[slug] = entryMeta;
+      await driveUploadOrUpdateFile(
+        cloudConfig.googleDriveAccessToken,
+        folderId,
+        'manifest.json',
+        Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'),
+        'application/json'
+      );
+      syncedProviders.push('Google Drive');
+    } catch (err) {
+      errors.push(`Google Drive: ${err.message}`);
+    }
+  }
+
+  // 2. Sync to OneDrive / Google Drive / Local Sync Folder
   if (hasFolder) {
     try {
       const rootDir = path.join(cloudConfig.syncFolder, 'GameVaultSaves');
@@ -410,11 +461,11 @@ async function backupGameSavesToCloud({ game, saveFolderPath, cloudConfig }) {
     }
   }
 
-  // 2. Sync to GitHub Private Cloud
+  // 3. Sync to GitHub Private Cloud
   if (hasGitHub) {
     try {
       if (packed.sizeBytes > 45 * 1024 * 1024) {
-        throw new Error('Save archive exceeds 45 MB GitHub API limit (use OneDrive/Google Drive folder for huge saves).');
+        throw new Error('Save archive exceeds 45 MB GitHub API limit (use Google Drive or OneDrive for huge saves).');
       }
       await githubPutFile(
         cloudConfig.githubToken,
@@ -478,8 +529,20 @@ async function restoreGameSavesFromCloud({ slug, targetSaveFolder, cloudConfig, 
   let zipBuffer = null;
   let sourceProvider = null;
 
-  // Prefer whichever provider has the backup (try local sync folder first for instant speed, then GitHub)
-  if (cloudConfig.syncFolder) {
+  // 1. Try Direct Google Drive first if connected
+  if (cloudConfig.googleDriveAccessToken) {
+    try {
+      const folderId = cloudConfig.googleFolderId || (await ensureGameVaultDriveFolder(cloudConfig.googleDriveAccessToken));
+      const gFile = await driveDownloadFileByName(cloudConfig.googleDriveAccessToken, folderId, `${slug}.zip`);
+      if (gFile.exists && gFile.buffer) {
+        zipBuffer = gFile.buffer;
+        sourceProvider = 'Google Drive';
+      }
+    } catch {}
+  }
+
+  // 2. Fallback to Local / OneDrive / Google Drive Sync Folder
+  if (!zipBuffer && cloudConfig.syncFolder) {
     const localZip = path.join(cloudConfig.syncFolder, 'GameVaultSaves', 'saves', `${slug}.zip`);
     if (fs.existsSync(localZip)) {
       zipBuffer = fs.readFileSync(localZip);
@@ -487,24 +550,20 @@ async function restoreGameSavesFromCloud({ slug, targetSaveFolder, cloudConfig, 
     }
   }
 
-  // If GitHub has a newer version or folder didn't have it, fetch from GitHub
-  if (cloudConfig.githubToken && cloudConfig.githubOwner && cloudConfig.githubRepo) {
-    if (!zipBuffer || (entry && entry.providers && entry.providers.includes('github'))) {
-      try {
-        const ghFile = await githubGetFile(
-          cloudConfig.githubToken,
-          cloudConfig.githubOwner,
-          cloudConfig.githubRepo,
-          `saves/${slug}.zip`
-        );
-        if (ghFile.exists && ghFile.buffer) {
-          zipBuffer = ghFile.buffer;
-          sourceProvider = 'GitHub Cloud';
-        }
-      } catch {
-        // Fallback to local zip if available
+  // 3. Fallback to GitHub Private Cloud
+  if (!zipBuffer && cloudConfig.githubToken && cloudConfig.githubOwner && cloudConfig.githubRepo) {
+    try {
+      const ghFile = await githubGetFile(
+        cloudConfig.githubToken,
+        cloudConfig.githubOwner,
+        cloudConfig.githubRepo,
+        `saves/${slug}.zip`
+      );
+      if (ghFile.exists && ghFile.buffer) {
+        zipBuffer = ghFile.buffer;
+        sourceProvider = 'GitHub Cloud';
       }
-    }
+    } catch {}
   }
 
   if (!zipBuffer) {
