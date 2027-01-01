@@ -150,16 +150,101 @@ $res | ConvertTo-Json -Compress
   }
 }
 
+const http = require('http');
+
+function parseTempString(valStr) {
+  if (!valStr) return null;
+  const m = String(valStr).match(/(\d+(?:[.,]\d+)?)\s*°?\s*C/i);
+  if (!m) return null;
+  const n = Math.round(parseFloat(m[1].replace(',', '.')));
+  return n >= 5 && n <= 120 ? n : null;
+}
+
+function queryLhmHttpJson() {
+  return new Promise((resolve) => {
+    const req = http.get('http://127.0.0.1:8085/data.json', (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        return resolve(null);
+      }
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        try {
+          const root = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          let cpuTemp = null;
+          let cpuFallback = null;
+          let gpuTemp = null;
+          let ramTemp = null;
+
+          function walk(node, pathNames) {
+            if (!node) return;
+            const text = String(node.Text || '');
+            const nextPath = [...pathNames, text];
+            const val = parseTempString(node.Value);
+
+            if (val !== null && pathNames.some((p) => /temperatures/i.test(p))) {
+              if (/^cpu package$|core \(tctl\/tdie\)|tctl\/tdie|cpu \(tctl\/tdie\)/i.test(text)) {
+                cpuTemp = val;
+              } else if (cpuFallback === null && /core average|core max|cpu core|cpu die|package/i.test(text) && !/distance/i.test(text)) {
+                cpuFallback = val;
+              } else if (gpuTemp === null && /^gpu core$|gpu hot spot/i.test(text)) {
+                gpuTemp = val;
+              } else if (ramTemp === null && /memory|dimm|ram/i.test(text)) {
+                ramTemp = val;
+              }
+            }
+
+            if (Array.isArray(node.Children)) {
+              for (const child of node.Children) walk(child, nextPath);
+            }
+          }
+
+          walk(root, []);
+          resolve({
+            cpuTempC: cpuTemp !== null ? cpuTemp : cpuFallback,
+            gpuTempC: gpuTemp,
+            ramTempC: ramTemp
+          });
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.setTimeout(900, () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+}
+
 let cachedSensors = { cpuTempC: null, ramTempC: null, gpuTempC: null, gpuUsage: null };
 let sensorTickCounter = 0;
 
 async function collectHardwareMetrics() {
   const cpuUsage = getCpuUsagePercent();
   const ram = getRamStats();
-
   const nv = await queryNvidiaGpu();
 
-  // Query slower WMI/PowerShell sensors every 2nd tick (~4s) to keep overhead near 0%
+  // 1. Try fast 3ms LibreHardwareMonitor local HTTP JSON first
+  const lhmHttp = await queryLhmHttpJson();
+  if (lhmHttp && (lhmHttp.cpuTempC !== null || lhmHttp.gpuTempC !== null || lhmHttp.ramTempC !== null)) {
+    return {
+      cpuUsage,
+      cpuTempC: lhmHttp.cpuTempC,
+      gpuUsage: nv ? nv.usage : cachedSensors.gpuUsage,
+      gpuTempC: nv && nv.tempC !== null ? nv.tempC : lhmHttp.gpuTempC,
+      vramUsedGB: nv ? nv.vramUsedGB : null,
+      vramTotalGB: nv ? nv.vramTotalGB : null,
+      ramUsedGB: ram.usedGB,
+      ramTotalGB: ram.totalGB,
+      ramPercent: ram.percent,
+      ramTempC: lhmHttp.ramTempC
+    };
+  }
+
+  // 2. Fallback to WMI / PowerShell every 2nd tick (~4s)
   if (sensorTickCounter % 2 === 0) {
     cachedSensors = await queryWindowsSensors(!nv);
   }

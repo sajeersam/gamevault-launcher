@@ -38,7 +38,9 @@ jobs:
               <add key="minTrayMenuItem" value="true" />
               <add key="startMinMenuItem" value="true" />
               <add key="minCloseMenuItem" value="true" />
-              <add key="runWebServerMenuItem" value="false" />
+              <add key="runWebServerMenuItem" value="true" />
+              <add key="listenerIp" value="127.0.0.1" />
+              <add key="listenerPort" value="8085" />
               <add key="cpuMenuItem" value="true" />
               <add key="ramMenuItem" value="true" />
               <add key="gpuMenuItem" value="true" />

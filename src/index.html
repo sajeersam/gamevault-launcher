@@ -593,9 +593,12 @@
             <span class="cloud-pill offline" id="lhm-status-pill">Stopped</span>
           </div>
           <p class="cloud-section-desc" style="margin-bottom: 8px;">
-            Bundled inside GameVault! Runs silently in the tray to read exact Intel/AMD CPU Package &amp; RAM temperatures.
+            Bundled inside GameVault! On Windows 11, LibreHardwareMonitor requires the free Microsoft-signed <strong>PawnIO</strong> driver (1-time install) to read exact Intel/AMD CPU temps.
           </p>
-          <button class="steam-blue-btn" id="btn-start-lhm">Start Exact CPU Sensor</button>
+          <div class="info-card-actions">
+            <button class="steam-blue-btn" id="btn-start-lhm">Start Exact CPU Sensor</button>
+            <button class="steam-ghost-btn" id="btn-open-pawnio">Install PawnIO Driver</button>
+          </div>
         </div>
 
         <div class="cloud-section" style="margin-bottom: 0;">

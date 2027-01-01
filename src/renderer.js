@@ -1390,6 +1390,10 @@ function wireEvents() {
     }
   });
 
+  document.getElementById('btn-open-pawnio').addEventListener('click', () => {
+    window.gameVault.openExternal('https://pawnio.eu/');
+  });
+
   document.getElementById('btn-open-win-firewall').addEventListener('click', () => {
     window.gameVault.openWindowsFirewall();
   });
