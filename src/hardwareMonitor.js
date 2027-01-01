@@ -67,7 +67,7 @@ async function queryNvidiaGpu() {
 }
 
 /**
- * Queries Windows WMI/LibreHardwareMonitor/OpenHardwareMonitor for CPU temp, RAM temp, and fallback GPU usage.
+ * Queries Windows WMI/CIM/LibreHardwareMonitor/OpenHardwareMonitor for CPU temp, RAM temp, and fallback GPU usage.
  */
 async function queryWindowsSensors(needGpuUsage) {
   if (process.platform !== 'win32') {
@@ -80,7 +80,7 @@ try {
   foreach ($ns in @('root\\LibreHardwareMonitor', 'root\\OpenHardwareMonitor')) {
     $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue
     if ($sensors) {
-      $c = $sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -match 'CPU Package|Core Average|Tctl|Tdie|CPU' } | Select-Object -First 1
+      $c = $sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -match 'CPU Package|Core Average|Core Max|Tctl|Tdie|CPU' } | Select-Object -First 1
       if ($c) { $res.cpuTemp = [math]::Round($c.Value) }
       $r = $sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -match 'Memory|DIMM|RAM' } | Select-Object -First 1
       if ($r) { $res.ramTemp = [math]::Round($r.Value) }
@@ -90,15 +90,56 @@ try {
     }
   }
 } catch {}
+
 if ($null -eq $res.cpuTemp) {
   try {
-    $t = Get-CimInstance -Namespace root\\wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($t -and $t.CurrentTemperature) {
-      $cVal = [math]::Round(($t.CurrentTemperature / 10) - 273.15)
-      if ($cVal -gt 15 -and $cVal -lt 120) { $res.cpuTemp = $cVal }
+    # Works WITHOUT Administrator privileges on Windows 10/11
+    $zones = Get-CimInstance -Namespace root\\cimv2 -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue
+    $vals = @()
+    foreach ($z in $zones) {
+      if ($z.HighPrecisionTemperature -and $z.HighPrecisionTemperature -gt 2000) {
+        $c = [math]::Round(($z.HighPrecisionTemperature / 10.0) - 273.15)
+        if ($c -ge 20 -and $c -le 115) { $vals += $c }
+      } elseif ($z.Temperature -and $z.Temperature -gt 200) {
+        $c = [math]::Round($z.Temperature - 273.15)
+        if ($c -ge 20 -and $c -le 115) { $vals += $c }
+      }
+    }
+    if ($vals.Count -gt 0) {
+      $res.cpuTemp = ($vals | Measure-Object -Maximum).Maximum
     }
   } catch {}
 }
+
+if ($null -eq $res.cpuTemp) {
+  try {
+    # Fallback for Admin sessions
+    $zones = Get-CimInstance -Namespace root\\wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue
+    $vals = @()
+    foreach ($z in $zones) {
+      if ($z.CurrentTemperature -and $z.CurrentTemperature -gt 2000) {
+        $c = [math]::Round(($z.CurrentTemperature / 10.0) - 273.15)
+        if ($c -ge 20 -and $c -le 115) { $vals += $c }
+      }
+    }
+    if ($vals.Count -gt 0) {
+      $res.cpuTemp = ($vals | Measure-Object -Maximum).Maximum
+    }
+  } catch {}
+}
+
+if ($null -eq $res.cpuTemp) {
+  try {
+    $probes = Get-CimInstance -Namespace root\\cimv2 -ClassName Win32_TemperatureProbe -ErrorAction SilentlyContinue
+    foreach ($p in $probes) {
+      if ($p.CurrentReading) {
+        $c = [math]::Round($p.CurrentReading / 10.0)
+        if ($c -ge 20 -and $c -le 115) { $res.cpuTemp = $c; break }
+      }
+    }
+  } catch {}
+}
+
 ${needGpuUsage ? `
 try {
   $gpuSamples = (Get-Counter '\\GPU Engine(*engtype_3D)\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples
@@ -114,7 +155,7 @@ $res | ConvertTo-Json -Compress
   const out = await runExecFile(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
-    2200
+    6000
   );
   if (!out) return { cpuTempC: null, ramTempC: null, gpuUsage: null, gpuTempC: null };
   try {
