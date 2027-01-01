@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, screen, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -24,9 +24,12 @@ const {
   refreshGoogleAccessToken,
   ensureGameVaultDriveFolder
 } = require('./googleDrive');
+const { collectHardwareMetrics } = require('./hardwareMonitor');
 
 const GITHUB_REPO = 'sajeersam/gamevault-launcher';
 let mainWindow = null;
+let overlayWindow = null;
+let overlayTimer = null;
 const runningGames = new Map(); // gameId -> { process, startedAt }
 const iconCache = new Map(); // filePath -> dataUrl
 let genericExeIconDataUrl = undefined; // undefined = not probed yet, string|null = probed result
@@ -71,7 +74,7 @@ function loadConfig() {
   const defaultConfig = {
     folders: [],
     manualGames: [],
-    metadata: {}, // gameId -> { customName, favorite, hidden, playTimeSec, lastPlayed, customCoverPath, customIconPath, saveFolderPath, lastCloudBackup }
+    metadata: {}, // gameId -> { customName, favorite, hidden, playTimeSec, lastPlayed, customCoverPath, customIconPath, saveFolderPath, lastCloudBackup, lastSyncedHash }
     cloudSync: {
       autoSync: true,
       syncFolder: '',
@@ -85,6 +88,14 @@ function loadConfig() {
       googleExpiresAt: 0,
       googleEmail: '',
       googleFolderId: ''
+    },
+    plugins: {
+      perfOverlay: {
+        enabled: false,
+        onlyDuringGame: false,
+        position: 'top-center',
+        opacity: 0.85
+      }
     }
   };
   try {
@@ -97,6 +108,12 @@ function loadConfig() {
       cloudSync: {
         ...defaultConfig.cloudSync,
         ...(parsed.cloudSync && typeof parsed.cloudSync === 'object' ? parsed.cloudSync : {})
+      },
+      plugins: {
+        perfOverlay: {
+          ...defaultConfig.plugins.perfOverlay,
+          ...(parsed.plugins && parsed.plugins.perfOverlay ? parsed.plugins.perfOverlay : {})
+        }
       }
     };
   } catch {
@@ -401,6 +418,7 @@ async function fetchArtworkForGames(gamesList, forceRefresh = false) {
 }
 
 function notifyGameStatus(gameId, isRunning, playTimeSec, lastPlayed) {
+  syncOverlayState();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('game:status-changed', {
       gameId,
@@ -429,18 +447,175 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
+  mainWindow.on('closed', () => {
+    stopOverlayPolling();
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.destroy();
+      overlayWindow = null;
+    }
+    mainWindow = null;
+  });
+}
+
+// ============================================================
+// Performance Overlay Plugin Window (Sleek Horizontal HUD)
+// ============================================================
+function getOverlayBounds(position) {
+  const width = 620;
+  const height = 44;
+  const margin = 12;
+  const workArea = screen.getPrimaryDisplay().workArea;
+
+  let x = workArea.x + Math.round((workArea.width - width) / 2);
+  let y = workArea.y + margin;
+
+  if (position === 'top-left') {
+    x = workArea.x + margin;
+    y = workArea.y + margin;
+  } else if (position === 'top-right') {
+    x = workArea.x + workArea.width - width - margin;
+    y = workArea.y + margin;
+  } else if (position === 'bottom-left') {
+    x = workArea.x + margin;
+    y = workArea.y + workArea.height - height - margin;
+  } else if (position === 'bottom-center') {
+    x = workArea.x + Math.round((workArea.width - width) / 2);
+    y = workArea.y + workArea.height - height - margin;
+  } else if (position === 'bottom-right') {
+    x = workArea.x + workArea.width - width - margin;
+    y = workArea.y + workArea.height - height - margin;
+  }
+
+  return { x, y, width, height };
+}
+
+function stopOverlayPolling() {
+  if (overlayTimer) {
+    clearInterval(overlayTimer);
+    overlayTimer = null;
+  }
+}
+
+function startOverlayPolling() {
+  if (overlayTimer) return;
+  let busy = false;
+  const tick = async () => {
+    if (busy || !overlayWindow || overlayWindow.isDestroyed() || !overlayWindow.isVisible()) return;
+    busy = true;
+    try {
+      const metrics = await collectHardwareMetrics();
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        overlayWindow.webContents.send('overlay:metrics', metrics);
+      }
+    } catch {} finally {
+      busy = false;
+    }
+  };
+  tick();
+  overlayTimer = setInterval(tick, 2000);
+}
+
+function ensureOverlayWindow(cfg) {
+  const bounds = getOverlayBounds(cfg.position);
+  if (!overlayWindow || overlayWindow.isDestroyed()) {
+    overlayWindow = new BrowserWindow({
+      ...bounds,
+      transparent: true,
+      frame: false,
+      resizable: false,
+      movable: false,
+      focusable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'overlayPreload.js'),
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    });
+    overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+    overlayWindow.loadFile(path.join(__dirname, 'overlay.html'));
+    overlayWindow.webContents.once('did-finish-load', () => {
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        overlayWindow.webContents.send('overlay:style', { opacity: cfg.opacity });
+      }
+    });
+  } else {
+    overlayWindow.setBounds(bounds);
+    overlayWindow.webContents.send('overlay:style', { opacity: cfg.opacity });
+  }
+}
+
+function syncOverlayState(config = loadConfig()) {
+  const cfg = (config.plugins && config.plugins.perfOverlay) || {
+    enabled: false,
+    onlyDuringGame: false,
+    position: 'top-center',
+    opacity: 0.85
+  };
+
+  const shouldShow = Boolean(cfg.enabled && (!cfg.onlyDuringGame || runningGames.size > 0));
+  if (shouldShow) {
+    ensureOverlayWindow(cfg);
+    overlayWindow.showInactive();
+    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+    startOverlayPolling();
+  } else {
+    stopOverlayPolling();
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.hide();
+    }
+  }
 }
 
 app.whenReady().then(() => {
   createWindow();
+  syncOverlayState();
+
+  // Global hotkey Ctrl+Shift+O to toggle Performance Overlay anytime (even while gaming)
+  try {
+    globalShortcut.register('CommandOrControl+Shift+O', () => {
+      const config = loadConfig();
+      config.plugins.perfOverlay.enabled = !config.plugins.perfOverlay.enabled;
+      saveConfig(config);
+      syncOverlayState(config);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('plugin:overlay-config-changed', config.plugins.perfOverlay);
+      }
+    });
+  } catch {}
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
+app.on('will-quit', () => {
+  stopOverlayPolling();
+  globalShortcut.unregisterAll();
+});
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
+});
+
+// Plugin: Performance Overlay IPC
+ipcMain.handle('plugin:get-overlay-config', () => {
+  return loadConfig().plugins.perfOverlay;
+});
+
+ipcMain.handle('plugin:update-overlay-config', (_event, patch) => {
+  const config = loadConfig();
+  config.plugins.perfOverlay = {
+    ...config.plugins.perfOverlay,
+    ...(patch && typeof patch === 'object' ? patch : {})
+  };
+  saveConfig(config);
+  syncOverlayState(config);
+  return config.plugins.perfOverlay;
 });
 
 // Window control IPC

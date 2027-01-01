@@ -72,5 +72,14 @@ contextBridge.exposeInMainWorld('gameVault', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('cloud:sync-event', listener);
     return () => ipcRenderer.removeListener('cloud:sync-event', listener);
+  },
+
+  // Plugins: Performance Overlay HUD
+  getOverlayConfig: () => ipcRenderer.invoke('plugin:get-overlay-config'),
+  updateOverlayConfig: (patch) => ipcRenderer.invoke('plugin:update-overlay-config', patch),
+  onOverlayConfigChanged: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('plugin:overlay-config-changed', listener);
+    return () => ipcRenderer.removeListener('plugin:overlay-config-changed', listener);
   }
 });

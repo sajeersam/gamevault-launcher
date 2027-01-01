@@ -22,7 +22,14 @@
     </div>
 
     <div class="titlebar-right">
-      <button class="toolbar-btn" id="btn-cloud-saves" title="Cloud Saves Backup & Restore (GitHub / OneDrive / Google Drive)">
+      <button class="toolbar-btn" id="btn-plugins" title="Plugins & Performance Overlay Settings (Ctrl+Shift+O)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+        </svg>
+        <span>Plugins</span>
+        <span class="update-dot hidden" id="plugin-dot"></span>
+      </button>
+      <button class="toolbar-btn" id="btn-cloud-saves" title="Cloud Saves Backup & Restore (Google Drive / OneDrive / GitHub)">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
         </svg>
@@ -492,6 +499,62 @@
       </div>
       <div class="modal-footer">
         <button class="steam-ghost-btn" id="btn-conflict-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Plugins & Performance Overlay Settings Modal -->
+  <div class="modal-backdrop hidden" id="plugins-modal">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>Plugins &amp; Performance Overlay</h2>
+        <button class="modal-close" id="close-plugins-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="cloud-section">
+          <div class="cloud-row">
+            <h3>PERFORMANCE OVERLAY HUD (GPU • CPU • RAM)</h3>
+            <span class="cloud-pill offline" id="overlay-status-pill">Disabled</span>
+          </div>
+          <p class="cloud-section-desc">
+            Displays a sleek, click-through horizontal strip showing live GPU usage &amp; temp, CPU usage &amp; temp, and RAM usage. Toggle anytime with <code>Ctrl + Shift + O</code>.
+          </p>
+
+          <label class="cloud-toggle">
+            <input type="checkbox" id="plugin-overlay-enabled" />
+            <span>Enable Performance Overlay Plugin</span>
+          </label>
+
+          <label class="cloud-toggle">
+            <input type="checkbox" id="plugin-overlay-only-game" />
+            <span>Only show while a game is running</span>
+          </label>
+
+          <div class="cloud-inline-form" style="align-items: center; margin-top: 10px;">
+            <label class="sort-label" for="plugin-overlay-position" style="min-width: 90px;">POSITION</label>
+            <select id="plugin-overlay-position" class="steam-select" style="flex: 1;">
+              <option value="top-center">Top Center (Horizontal Bar)</option>
+              <option value="top-left">Top Left</option>
+              <option value="top-right">Top Right</option>
+              <option value="bottom-center">Bottom Center</option>
+              <option value="bottom-left">Bottom Left</option>
+              <option value="bottom-right">Bottom Right</option>
+            </select>
+          </div>
+
+          <div class="cloud-inline-form" style="align-items: center; margin-top: 12px;">
+            <label class="sort-label" for="plugin-overlay-opacity" style="min-width: 90px;">OPACITY</label>
+            <input type="range" id="plugin-overlay-opacity" min="0.4" max="1" step="0.05" value="0.85" style="flex: 1;" />
+            <span id="plugin-overlay-opacity-val" class="shelf-meta" style="min-width: 38px; text-align: right;">85%</span>
+          </div>
+
+          <p class="cloud-section-desc" style="margin-top: 12px; margin-bottom: 0;">
+            Works over Windowed &amp; Borderless Fullscreen games. NVIDIA GPU temp works out of the box; for extra CPU/RAM motherboard sensors, optional LibreHardwareMonitor is automatically detected.
+          </p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="steam-ghost-btn" id="btn-plugins-done">Done</button>
       </div>
     </div>
   </div>

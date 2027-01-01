@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>GameVault Performance Overlay</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      user-select: none;
+    }
+    .hud-wrap {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+    }
+    .hud-strip {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      height: 32px;
+      padding: 0 14px;
+      border-radius: 999px;
+      background: rgba(13, 19, 28, 0.84);
+      border: 1px solid rgba(102, 192, 244, 0.28);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+      color: #edf2f7;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .metric {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .label {
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      color: #66c0f4;
+    }
+    .val {
+      font-weight: 700;
+      color: #f3f7fa;
+    }
+    .temp {
+      font-weight: 700;
+      color: #8ed629;
+    }
+    .temp.warm {
+      color: #f5c542;
+    }
+    .temp.hot {
+      color: #ff5c5c;
+    }
+    .sep {
+      width: 1px;
+      height: 14px;
+      background: rgba(255, 255, 255, 0.16);
+    }
+    .sub {
+      color: #9fb0c2;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud-wrap">
+    <div class="hud-strip" id="hud-strip">
+      <div class="metric">
+        <span class="label">GPU</span>
+        <span class="val" id="gpu-usage">--%</span>
+        <span class="temp" id="gpu-temp">--°C</span>
+        <span class="sub hidden" id="gpu-vram"></span>
+      </div>
+      <span class="sep"></span>
+      <div class="metric">
+        <span class="label">CPU</span>
+        <span class="val" id="cpu-usage">--%</span>
+        <span class="temp" id="cpu-temp">--°C</span>
+      </div>
+      <span class="sep"></span>
+      <div class="metric">
+        <span class="label">RAM</span>
+        <span class="val" id="ram-usage">-- / -- GB</span>
+        <span class="sub" id="ram-pct">(--%)</span>
+        <span class="temp hidden" id="ram-temp"></span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function applyTempClass(el, tempC) {
+      el.classList.remove('warm', 'hot');
+      if (typeof tempC !== 'number') return;
+      if (tempC >= 82) el.classList.add('hot');
+      else if (tempC >= 70) el.classList.add('warm');
+    }
+
+    if (window.overlayBridge) {
+      window.overlayBridge.onMetrics((m) => {
+        const gpuUsageEl = document.getElementById('gpu-usage');
+        const gpuTempEl = document.getElementById('gpu-temp');
+        const gpuVramEl = document.getElementById('gpu-vram');
+        const cpuUsageEl = document.getElementById('cpu-usage');
+        const cpuTempEl = document.getElementById('cpu-temp');
+        const ramUsageEl = document.getElementById('ram-usage');
+        const ramPctEl = document.getElementById('ram-pct');
+        const ramTempEl = document.getElementById('ram-temp');
+
+        gpuUsageEl.textContent = typeof m.gpuUsage === 'number' ? `${m.gpuUsage}%` : 'N/A';
+        gpuTempEl.textContent = typeof m.gpuTempC === 'number' ? `${m.gpuTempC}°C` : '--°C';
+        applyTempClass(gpuTempEl, m.gpuTempC);
+
+        if (typeof m.vramUsedGB === 'number' && typeof m.vramTotalGB === 'number') {
+          gpuVramEl.textContent = `(${m.vramUsedGB}/${m.vramTotalGB}G)`;
+          gpuVramEl.classList.remove('hidden');
+        } else {
+          gpuVramEl.classList.add('hidden');
+        }
+
+        cpuUsageEl.textContent = typeof m.cpuUsage === 'number' ? `${m.cpuUsage}%` : '--%';
+        cpuTempEl.textContent = typeof m.cpuTempC === 'number' ? `${m.cpuTempC}°C` : '--°C';
+        applyTempClass(cpuTempEl, m.cpuTempC);
+
+        ramUsageEl.textContent = `${m.ramUsedGB}/${m.ramTotalGB} GB`;
+        ramPctEl.textContent = `(${m.ramPercent}%)`;
+
+        if (typeof m.ramTempC === 'number') {
+          ramTempEl.textContent = `${m.ramTempC}°C`;
+          applyTempClass(ramTempEl, m.ramTempC);
+          ramTempEl.classList.remove('hidden');
+        } else {
+          ramTempEl.classList.add('hidden');
+        }
+      });
+
+      window.overlayBridge.onStyle(({ opacity }) => {
+        if (typeof opacity === 'number') {
+          document.getElementById('hud-strip').style.background = `rgba(13, 19, 28, ${opacity})`;
+        }
+      });
+    }
+  </script>
+</body>
+</html>

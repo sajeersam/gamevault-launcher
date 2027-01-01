@@ -1186,6 +1186,68 @@ function wireEvents() {
     const latest = await window.gameVault.getState();
     applyState(latest);
   });
+
+  // ============================================================
+  // Plugins: Performance Overlay HUD Settings
+  // ============================================================
+  const pluginsModal = document.getElementById('plugins-modal');
+  const pluginDot = document.getElementById('plugin-dot');
+  const overlayPill = document.getElementById('overlay-status-pill');
+  const overlayEnabledEl = document.getElementById('plugin-overlay-enabled');
+  const overlayOnlyGameEl = document.getElementById('plugin-overlay-only-game');
+  const overlayPosEl = document.getElementById('plugin-overlay-position');
+  const overlayOpacityEl = document.getElementById('plugin-overlay-opacity');
+  const overlayOpacityVal = document.getElementById('plugin-overlay-opacity-val');
+
+  function renderOverlayPluginUI(cfg) {
+    if (!cfg) return;
+    pluginDot.classList.toggle('hidden', !cfg.enabled);
+    overlayPill.textContent = cfg.enabled ? 'Enabled' : 'Disabled';
+    overlayPill.classList.toggle('offline', !cfg.enabled);
+    overlayEnabledEl.checked = Boolean(cfg.enabled);
+    overlayOnlyGameEl.checked = Boolean(cfg.onlyDuringGame);
+    overlayPosEl.value = cfg.position || 'top-center';
+    const op = typeof cfg.opacity === 'number' ? cfg.opacity : 0.85;
+    overlayOpacityEl.value = op;
+    overlayOpacityVal.textContent = `${Math.round(op * 100)}%`;
+  }
+
+  document.getElementById('btn-plugins').addEventListener('click', async () => {
+    pluginsModal.classList.remove('hidden');
+    renderOverlayPluginUI(await window.gameVault.getOverlayConfig());
+  });
+  document.getElementById('close-plugins-modal').addEventListener('click', () => pluginsModal.classList.add('hidden'));
+  document.getElementById('btn-plugins-done').addEventListener('click', () => pluginsModal.classList.add('hidden'));
+
+  overlayEnabledEl.addEventListener('change', async () => {
+    const updated = await window.gameVault.updateOverlayConfig({ enabled: overlayEnabledEl.checked });
+    renderOverlayPluginUI(updated);
+    showToast(updated.enabled ? 'Performance Overlay Enabled (Ctrl+Shift+O)' : 'Performance Overlay Disabled', 'info');
+  });
+
+  overlayOnlyGameEl.addEventListener('change', async () => {
+    const updated = await window.gameVault.updateOverlayConfig({ onlyDuringGame: overlayOnlyGameEl.checked });
+    renderOverlayPluginUI(updated);
+  });
+
+  overlayPosEl.addEventListener('change', async () => {
+    const updated = await window.gameVault.updateOverlayConfig({ position: overlayPosEl.value });
+    renderOverlayPluginUI(updated);
+  });
+
+  overlayOpacityEl.addEventListener('input', async () => {
+    const op = parseFloat(overlayOpacityEl.value);
+    overlayOpacityVal.textContent = `${Math.round(op * 100)}%`;
+    const updated = await window.gameVault.updateOverlayConfig({ opacity: op });
+    renderOverlayPluginUI(updated);
+  });
+
+  window.gameVault.onOverlayConfigChanged((cfg) => {
+    renderOverlayPluginUI(cfg);
+  });
+
+  // Sync dot on startup
+  window.gameVault.getOverlayConfig().then(renderOverlayPluginUI).catch(() => {});
 }
 
 async function init() {
@@ -1195,5 +1257,6 @@ async function init() {
 }
 
 init();
+
 
 
