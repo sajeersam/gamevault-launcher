@@ -275,6 +275,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 620,
     backgroundColor: '#1b2838',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     frame: false,
     titleBarStyle: 'hidden',
     webPreferences: {

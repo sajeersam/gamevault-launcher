@@ -1,6 +1,6 @@
 {
   "name": "gamevault-launcher",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Steam-style Windows desktop game launcher that scans local folders, extracts real .exe/.lnk icons, and launches games.",
   "main": "src/main.js",
   "scripts": {
@@ -24,13 +24,15 @@
     "appId": "com.gamevault.launcher",
     "productName": "GameVault",
     "directories": {
-      "output": "dist"
+      "output": "dist",
+      "buildResources": "build"
     },
     "files": [
       "src/**/*",
       "package.json"
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -50,7 +52,10 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     }
   }
 }
