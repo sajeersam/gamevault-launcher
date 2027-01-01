@@ -79,8 +79,8 @@ const KNOWN_GAME_SAVE_PATHS = [
   { match: /elden\s*ring/i, paths: ['%APPDATA%\\EldenRing'] },
   { match: /forza\s*horizon\s*5/i, paths: ['%PUBLICDOCS%\\OnlineFix\\1551360\\Saves', '%APPDATA%\\Goldberg SteamEmu Saves\\1551360\\remote', '%LOCALAPPDATA%\\Packages\\Microsoft.624F8B84B80_8wekyb3d8bbwe\\SystemAppData\\wgs'] },
   { match: /forza\s*horizon\s*4/i, paths: ['%PUBLICDOCS%\\OnlineFix\\1293830\\Saves', '%APPDATA%\\Goldberg SteamEmu Saves\\1293830\\remote'] },
-  { match: /god\s*of\s*war/i, paths: ['%SAVEDGAMES%\\God of War'] },
-  { match: /spider[\s-]*man/i, paths: ['%DOCUMENTS%\\Marvel\'s Spider-Man Remastered', '%DOCUMENTS%\\Marvel\'s Spider-Man Miles Morales'] },
+  { match: /god\s*of\s*war/i, paths: ['%SAVEDGAMES%\\God of War', '%SAVEDGAMES%\\God of War Ragnarök'] },
+  { match: /spider[\s-]*man/i, paths: ['%DOCUMENTS%\\Marvel\'s Spider-Man Remastered', '%DOCUMENTS%\\Marvel\'s Spider-Man Miles Morales', '%DOCUMENTS%\\Marvel\'s Spider-Man 2'] },
   { match: /hogwarts\s*legacy/i, paths: ['%LOCALAPPDATA%\\Hogwarts Legacy\\Saved\\SaveGames'] },
   { match: /sekiro/i, paths: ['%APPDATA%\\Sekiro'] },
   { match: /dark\s*souls\s*3|dark\s*souls\s*iii/i, paths: ['%APPDATA%\\DarkSoulsIII'] },
@@ -88,8 +88,48 @@ const KNOWN_GAME_SAVE_PATHS = [
   { match: /fifa\s*23|fc\s*24|fc\s*25/i, paths: ['%DOCUMENTS%\\FIFA 23', '%DOCUMENTS%\\FC 24', '%DOCUMENTS%\\FC 25'] },
   { match: /hollow\s*knight/i, paths: ['%LOCALLOW%\\Team Cherry\\Hollow Knight'] },
   { match: /minecraft/i, paths: ['%APPDATA%\\.minecraft\\saves'] },
-  { match: /stardew\s*valley/i, paths: ['%APPDATA%\\StardewValley\\Saves'] }
+  { match: /stardew\s*valley/i, paths: ['%APPDATA%\\StardewValley\\Saves'] },
+  { match: /ghost\s*of\s*tsushima/i, paths: ['%DOCUMENTS%\\Ghost of Tsushima DIRECTOR\'S CUT'] },
+  { match: /last\s*of\s*us/i, paths: ['%SAVEDGAMES%\\The Last of Us Part I\\users'] },
+  { match: /uncharted/i, paths: ['%SAVEDGAMES%\\Uncharted Legacy of Thieves Collection\\users'] },
+  { match: /days\s*gone/i, paths: ['%LOCALAPPDATA%\\BendGame\\Saved'] },
+  { match: /horizon\s*zero\s*dawn/i, paths: ['%DOCUMENTS%\\Horizon Zero Dawn\\Saved Game'] },
+  { match: /horizon\s*forbidden\s*west/i, paths: ['%DOCUMENTS%\\Horizon Forbidden West Complete Edition'] },
+  { match: /skyrim/i, paths: ['%DOCUMENTS%\\My Games\\Skyrim Special Edition\\Saves', '%DOCUMENTS%\\My Games\\Skyrim\\Saves'] },
+  { match: /fallout\s*4/i, paths: ['%DOCUMENTS%\\My Games\\Fallout4\\Saves'] },
+  { match: /starfield/i, paths: ['%DOCUMENTS%\\My Games\\Starfield\\Saves'] },
+  { match: /baldur.?s\s*gate\s*3/i, paths: ['%LOCALAPPDATA%\\Larian Studios\\Baldur\'s Gate 3\\PlayerProfiles'] },
+  { match: /assassin.?s\s*creed/i, paths: ['%DOCUMENTS%\\Assassin\'s Creed Valhalla', '%DOCUMENTS%\\Assassin\'s Creed Odyssey', '%DOCUMENTS%\\Assassin\'s Creed Mirage'] },
+  { match: /need\s*for\s*speed|nfs/i, paths: ['%DOCUMENTS%\\Need For Speed Heat\\SaveGame', '%DOCUMENTS%\\Need For Speed(TM) Unbound\\SaveGame'] },
+  { match: /tekken\s*8/i, paths: ['%LOCALAPPDATA%\\TEKKEN 8\\Saved\\SaveGames'] }
 ];
+
+const IGNORED_SYSTEM_DIRS = new Set([
+  'microsoft', 'windows', 'google', 'chrome', 'edge', 'mozilla', 'firefox', 'brave', 'opera',
+  'discord', 'slack', 'telegram', 'whatsapp', 'spotify', 'vlc', 'obs-studio', 'adobe',
+  'nvidia', 'nvidia corporation', 'amd', 'intel', 'temp', 'tmp', 'cache', 'crashdumps',
+  'd3dscache', 'packages', 'programs', 'npm', 'npm-cache', 'yarn', 'pnpm', 'pip', 'git',
+  'vscode', 'code', 'cursor', 'antigravity', 'gamevault-launcher', 'gamevault', 'gamevaultsaves',
+  'electron', 'squirreltemp', 'onedrive', 'dropbox', 'icloud', 'zoom', 'teams', 'skype',
+  'my music', 'my pictures', 'my videos', 'downloads', 'desktop', 'favorites', 'links'
+]);
+
+const SAVE_FILE_EXT_RE = /\.(sav|save|dat|bin|slot|profile|sl2|fos|ess|srm|mcr|sg|gam|bak|json|xml|ini|cfg|vdf|progress)$/i;
+const SAVE_DIR_HINT_RE = /(save|saves|savegame|savegames|saved|profile|profiles|slot|userdata|remote|my games)/i;
+const JUNK_DIR_HINT_RE = /(shader|shadercache|webcache|gpucache|code cache|logs?|crash|dump|temp|tmp|telemetry|analytics)/i;
+
+function getWindowsSaveSearchRoots() {
+  const home = os.homedir();
+  return [
+    path.join(home, 'Saved Games'),
+    path.join(home, 'Documents', 'My Games'),
+    path.join(home, 'Documents'),
+    process.env.APPDATA || path.join(home, 'AppData', 'Roaming'),
+    process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'),
+    path.join(home, 'AppData', 'LocalLow'),
+    process.env.PUBLIC ? path.join(process.env.PUBLIC, 'Documents') : ''
+  ].filter((d) => d && fs.existsSync(d));
+}
 
 function detectSaveFolder(gameName, gameWorkingDir) {
   // 1. Check known game paths first
@@ -106,22 +146,13 @@ function detectSaveFolder(gameName, gameWorkingDir) {
   const normGame = String(gameName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   if (!normGame || normGame.length < 3) return null;
 
-  const home = os.homedir();
-  const searchRoots = [
-    path.join(home, 'Saved Games'),
-    path.join(home, 'Documents', 'My Games'),
-    path.join(home, 'Documents'),
-    process.env.APPDATA || path.join(home, 'AppData', 'Roaming'),
-    process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'),
-    path.join(home, 'AppData', 'LocalLow'),
-    process.env.PUBLIC ? path.join(process.env.PUBLIC, 'Documents') : ''
-  ].filter((d) => d && fs.existsSync(d));
-
+  const searchRoots = getWindowsSaveSearchRoots();
   for (const root of searchRoots) {
     try {
       const entries = fs.readdirSync(root, { withFileTypes: true });
       for (const e of entries) {
         if (!e.isDirectory()) continue;
+        if (IGNORED_SYSTEM_DIRS.has(e.name.toLowerCase())) continue;
         const normDir = e.name.toLowerCase().replace(/[^a-z0-9]/g, '');
         if (normDir.length >= 3 && (normDir === normGame || normDir.includes(normGame) || normGame.includes(normDir))) {
           return path.join(root, e.name);
@@ -143,6 +174,87 @@ function detectSaveFolder(gameName, gameWorkingDir) {
   }
 
   return null;
+}
+
+/**
+ * Automatically discovers where a game wrote its save files during a play session.
+ * Scans standard Windows save roots + game directory for folders modified after `sinceTimestamp`.
+ */
+function discoverModifiedSaveFolder(sinceTimestamp, gameName, gameWorkingDir, customRoots = null) {
+  const cutoffMs = Math.max(0, (sinceTimestamp || Date.now()) - 5000);
+  const roots = Array.isArray(customRoots)
+    ? customRoots.filter((d) => d && fs.existsSync(d))
+    : [...getWindowsSaveSearchRoots(), ...(gameWorkingDir && fs.existsSync(gameWorkingDir) ? [gameWorkingDir] : [])];
+
+  const gameTokens = String(gameName || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !['the', 'and', 'edition', 'game', 'part'].includes(t));
+
+  const folderScores = new Map(); // folderPath -> { score, recentFiles, newestMtime }
+
+  function walk(dir, depth, maxDepth, isGameRoot) {
+    if (depth > maxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    let recentFileCount = 0;
+    let saveExtCount = 0;
+    let newestMtime = 0;
+
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      const lower = entry.name.toLowerCase();
+
+      if (entry.isDirectory()) {
+        if (lower.startsWith('.')) continue;
+        if (!isGameRoot && depth === 0 && IGNORED_SYSTEM_DIRS.has(lower)) continue;
+        if (JUNK_DIR_HINT_RE.test(lower)) continue;
+        walk(full, depth + 1, maxDepth, isGameRoot);
+      } else if (entry.isFile() && depth >= 1) {
+        try {
+          const stat = fs.statSync(full);
+          if (stat.mtimeMs >= cutoffMs && stat.size > 0 && stat.size < 45 * 1024 * 1024) {
+            if (!/\.(log|tmp|lock|dmp|exe|dll|pak)$/i.test(lower)) {
+              recentFileCount++;
+              if (SAVE_FILE_EXT_RE.test(lower)) saveExtCount++;
+              if (stat.mtimeMs > newestMtime) newestMtime = stat.mtimeMs;
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (recentFileCount > 0 && depth >= 1) {
+      const lowerPath = dir.toLowerCase();
+      if (JUNK_DIR_HINT_RE.test(lowerPath)) return;
+
+      let score = recentFileCount * 10 + saveExtCount * 20;
+      if (SAVE_DIR_HINT_RE.test(lowerPath)) score += 40;
+      for (const tok of gameTokens) {
+        if (lowerPath.includes(tok)) score += 50;
+      }
+      if (isGameRoot && SAVE_DIR_HINT_RE.test(lowerPath)) score += 25;
+
+      folderScores.set(dir, { score, recentFiles: recentFileCount, newestMtime });
+    }
+  }
+
+  for (const r of roots) {
+    const isGameRoot = Boolean(gameWorkingDir && path.resolve(r) === path.resolve(gameWorkingDir));
+    walk(r, 0, 3, isGameRoot);
+  }
+
+  if (folderScores.size === 0) return null;
+
+  const ranked = Array.from(folderScores.entries()).sort(
+    (a, b) => b[1].score - a[1].score || b[1].newestMtime - a[1].newestMtime
+  );
+  return ranked[0][0];
 }
 
 function detectLocalCloudFolders() {
@@ -584,6 +696,7 @@ module.exports = {
   fromPortablePath,
   slugifyGameName,
   detectSaveFolder,
+  discoverModifiedSaveFolder,
   detectLocalCloudFolders,
   packSaveFolderToBuffer,
   restoreSaveBufferToFolder,

@@ -9,6 +9,7 @@ const { fetchSteamArtwork, getCachedArtworkPaths } = require('./steamArt');
 const {
   slugifyGameName,
   detectSaveFolder,
+  discoverModifiedSaveFolder,
   detectLocalCloudFolders,
   isFolderEmpty,
   ensureGitHubCloudRepo,
@@ -587,16 +588,25 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
   saveConfig(config);
 
   try {
-    // For .lnk or .url shortcuts, open via Windows Shell
-    if (game.type === 'lnk' || game.type === 'url') {
+    // If a .lnk shortcut points to a real .exe, spawn that .exe directly so we can track exit & auto-backup saves!
+    const canSpawnResolvedLnk =
+      game.type === 'lnk' &&
+      game.targetPath &&
+      /\.exe$/i.test(game.targetPath) &&
+      fs.existsSync(game.targetPath);
+
+    // For .url or unresolved .lnk shortcuts, open via Windows Shell
+    if ((game.type === 'lnk' && !canSpawnResolvedLnk) || game.type === 'url') {
       const errMsg = await shell.openPath(game.launchPath);
       if (errMsg) return { ok: false, error: errMsg };
       notifyGameStatus(gameId, false, meta.playTimeSec || 0, now);
       return { ok: true, tracked: false };
     }
 
-    // For .exe / .bat / .cmd, spawn with proper working directory so game assets load
-    const child = spawn(game.launchPath, [], {
+    const executableToSpawn = canSpawnResolvedLnk ? game.targetPath : game.launchPath;
+
+    // Spawn with proper working directory so game assets load
+    const child = spawn(executableToSpawn, [], {
       cwd: game.workingDir,
       detached: true,
       shell: game.type === 'bat' || game.type === 'cmd',
@@ -610,7 +620,8 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
     child.on('exit', async () => {
       const entry = runningGames.get(gameId);
       runningGames.delete(gameId);
-      const elapsedSec = entry ? Math.max(1, Math.round((Date.now() - entry.startedAt) / 1000)) : 0;
+      const sessionStart = entry ? entry.startedAt : startedAt;
+      const elapsedSec = Math.max(1, Math.round((Date.now() - sessionStart) / 1000));
 
       const latestCfg = loadConfig();
       const latestMeta = latestCfg.metadata[gameId] || {};
@@ -621,25 +632,38 @@ ipcMain.handle('game:launch', async (_event, gameId) => {
 
       notifyGameStatus(gameId, false, latestMeta.playTimeSec, latestMeta.lastPlayed);
 
-      // Auto-backup saves to Cloud when the game closes
+      // Auto-discover save folder (if unknown) & auto-backup saves to Cloud when the game closes
       const latestCloud = await getFreshCloudConfig(latestCfg);
-      const savePath = latestMeta.saveFolderPath || detectSaveFolder(game.name, game.workingDir);
-      if (latestCloud.autoSync && latestCloud.isConnected && savePath && !isFolderEmpty(savePath)) {
-        try {
-          const res = await backupGameSavesToCloud({
-            game,
-            saveFolderPath: savePath,
-            cloudConfig: latestCloud
-          });
-          const cfgAfter = loadConfig();
-          const mAfter = cfgAfter.metadata[gameId] || {};
-          mAfter.saveFolderPath = savePath;
-          mAfter.lastCloudBackup = res.updatedAt;
-          cfgAfter.metadata[gameId] = mAfter;
-          saveConfig(cfgAfter);
-          notifyCloudSync('success', `Cloud Save synced for ${game.name} (${res.syncedProviders.join(' + ')})`, gameId);
-        } catch (err) {
-          notifyCloudSync('error', `Cloud Save failed for ${game.name}: ${err.message}`, gameId);
+      if (latestCloud.autoSync && latestCloud.isConnected) {
+        let savePath = latestMeta.saveFolderPath || detectSaveFolder(game.name, game.workingDir);
+        let autoDiscovered = false;
+
+        if (!savePath || isFolderEmpty(savePath)) {
+          const discovered = discoverModifiedSaveFolder(sessionStart, game.name, game.workingDir);
+          if (discovered && !isFolderEmpty(discovered)) {
+            savePath = discovered;
+            autoDiscovered = true;
+          }
+        }
+
+        if (savePath && !isFolderEmpty(savePath)) {
+          try {
+            const res = await backupGameSavesToCloud({
+              game,
+              saveFolderPath: savePath,
+              cloudConfig: latestCloud
+            });
+            const cfgAfter = loadConfig();
+            const mAfter = cfgAfter.metadata[gameId] || {};
+            mAfter.saveFolderPath = savePath;
+            mAfter.lastCloudBackup = res.updatedAt;
+            cfgAfter.metadata[gameId] = mAfter;
+            saveConfig(cfgAfter);
+            const prefix = autoDiscovered ? 'Auto-detected save folder & synced' : 'Cloud Save synced for';
+            notifyCloudSync('success', `${prefix} ${game.name} (${res.syncedProviders.join(' + ')})`, gameId);
+          } catch (err) {
+            notifyCloudSync('error', `Cloud Save failed for ${game.name}: ${err.message}`, gameId);
+          }
         }
       }
     });
