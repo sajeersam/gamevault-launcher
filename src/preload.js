@@ -77,6 +77,8 @@ contextBridge.exposeInMainWorld('gameVault', {
   // Plugins: Performance Overlay HUD
   getOverlayConfig: () => ipcRenderer.invoke('plugin:get-overlay-config'),
   updateOverlayConfig: (patch) => ipcRenderer.invoke('plugin:update-overlay-config', patch),
+  getSensorStatus: () => ipcRenderer.invoke('plugin:get-sensor-status'),
+  startExactCpuSensor: () => ipcRenderer.invoke('plugin:start-exact-sensor'),
   onOverlayConfigChanged: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('plugin:overlay-config-changed', listener);
@@ -86,5 +88,8 @@ contextBridge.exposeInMainWorld('gameVault', {
   // Windows Defender Firewall
   getFirewallStatus: (gameId) => ipcRenderer.invoke('game:get-firewall-status', gameId),
   toggleFirewall: (gameId) => ipcRenderer.invoke('game:toggle-firewall', gameId),
+  setFirewallBlocked: (gameId, shouldBlock) => ipcRenderer.invoke('game:set-firewall', { gameId, shouldBlock }),
+  browseFirewallExe: () => ipcRenderer.invoke('firewall:browse-exe'),
+  allowAllFirewall: () => ipcRenderer.invoke('firewall:allow-all'),
   openWindowsFirewall: () => ipcRenderer.invoke('system:open-firewall')
 });

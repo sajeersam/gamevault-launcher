@@ -448,8 +448,76 @@ function renderDetailView() {
   }
 }
 
+let selectedFirewallGameId = null;
+
+function renderFirewallView() {
+  const tbody = document.getElementById('fw-table-body');
+  const summary = document.getElementById('fw-summary-label');
+  if (!tbody) return;
+
+  const q = state.searchQuery.trim().toLowerCase();
+  const list = state.games
+    .filter((g) => !q || g.name.toLowerCase().includes(q) || (g.launchPath || '').toLowerCase().includes(q))
+    .sort((a, b) => Number(b.firewallBlocked) - Number(a.firewallBlocked) || a.name.localeCompare(b.name));
+
+  const blockedCount = state.games.filter((g) => g.firewallBlocked).length;
+  const allowedCount = state.games.length - blockedCount;
+  summary.textContent = `${state.games.length} app(s) • ${blockedCount} internet blocked • ${allowedCount} allowed`;
+
+  tbody.innerHTML = '';
+  if (list.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" class="sidebar-empty">No games or executables yet. Click "+ Browse .EXE..." or add a Games Folder.</td></tr>';
+    return;
+  }
+
+  for (const game of list) {
+    const tr = document.createElement('tr');
+    tr.className = 'fw-row' + (game.firewallBlocked ? ' blocked' : '') + (game.id === selectedFirewallGameId ? ' selected' : '');
+    tr.innerHTML = `
+      <td><span class="${game.firewallBlocked ? 'fw-status-blocked' : 'fw-status-allowed'}">${game.firewallBlocked ? '&#9940; Blocked' : '&#10004; Allowed'}</span></td>
+      <td><strong>${game.name}</strong></td>
+      <td class="fw-path">${game.targetPath || game.launchPath}</td>
+      <td style="text-align:right;">
+        <button class="${game.firewallBlocked ? 'fw-btn-allow' : 'fw-btn-cut'}" style="padding:5px 11px;font-size:12px;">
+          ${game.firewallBlocked ? 'Allow Internet' : 'Cut Internet'}
+        </button>
+      </td>
+    `;
+    tr.addEventListener('click', () => {
+      selectedFirewallGameId = game.id;
+      renderFirewallView();
+    });
+    tr.querySelector('button').addEventListener('click', async (e) => {
+      e.stopPropagation();
+      selectedFirewallGameId = game.id;
+      showToast(`Updating Windows Firewall for ${game.name} (approve UAC)...`, 'info');
+      const res = await window.gameVault.setFirewallBlocked(game.id, !game.firewallBlocked);
+      if (res && res.state) applyState(res.state);
+      if (res && res.ok) {
+        showToast(res.blocked ? `${game.name} internet blocked!` : `${game.name} internet allowed!`, 'success');
+      } else {
+        showToast((res && res.error) || 'Firewall update failed', 'error');
+      }
+    });
+    tbody.appendChild(tr);
+  }
+}
+
 function renderMain() {
   renderSidebar();
+  const fwView = document.getElementById('firewall-view');
+
+  if (state.activeTab === 'firewall') {
+    el.btnHome.classList.remove('active');
+    el.emptyState.classList.add('hidden');
+    el.libraryView.classList.add('hidden');
+    el.detailView.classList.add('hidden');
+    if (fwView) fwView.classList.remove('hidden');
+    renderFirewallView();
+    return;
+  }
+
+  if (fwView) fwView.classList.add('hidden');
 
   if (state.games.length === 0) {
     el.emptyState.classList.remove('hidden');
@@ -475,11 +543,19 @@ function renderMain() {
 }
 
 function openGameDetail(gameId) {
+  if (state.activeTab === 'firewall') {
+    state.activeTab = 'library';
+    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'library'));
+  }
   state.selectedGameId = gameId;
   renderMain();
 }
 
 function openLibraryHome() {
+  if (state.activeTab === 'firewall') {
+    state.activeTab = 'library';
+    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'library'));
+  }
   state.selectedGameId = null;
   renderMain();
 }
@@ -1245,9 +1321,31 @@ function wireEvents() {
     overlayOpacityVal.textContent = `${Math.round(op * 100)}%`;
   }
 
+  const lhmPill = document.getElementById('lhm-status-pill');
+  const btnStartLhm = document.getElementById('btn-start-lhm');
+
+  async function refreshLhmStatus() {
+    if (!lhmPill) return;
+    try {
+      const s = await window.gameVault.getSensorStatus();
+      if (s && s.running) {
+        lhmPill.textContent = 'Active (Exact CPU Temp)';
+        lhmPill.classList.remove('offline');
+        btnStartLhm.textContent = 'Exact CPU Sensor Running';
+        btnStartLhm.disabled = true;
+      } else {
+        lhmPill.textContent = s && s.bundled ? 'Ready (Bundled)' : 'Not Running';
+        lhmPill.classList.add('offline');
+        btnStartLhm.textContent = 'Start Exact CPU Sensor';
+        btnStartLhm.disabled = false;
+      }
+    } catch {}
+  }
+
   document.getElementById('btn-plugins').addEventListener('click', async () => {
     pluginsModal.classList.remove('hidden');
     renderOverlayPluginUI(await window.gameVault.getOverlayConfig());
+    refreshLhmStatus();
   });
   document.getElementById('close-plugins-modal').addEventListener('click', () => pluginsModal.classList.add('hidden'));
   document.getElementById('btn-plugins-done').addEventListener('click', () => pluginsModal.classList.add('hidden'));
@@ -1256,6 +1354,7 @@ function wireEvents() {
     const updated = await window.gameVault.updateOverlayConfig({ enabled: overlayEnabledEl.checked });
     renderOverlayPluginUI(updated);
     showToast(updated.enabled ? 'Performance Overlay Enabled (Ctrl+Shift+O)' : 'Performance Overlay Disabled', 'info');
+    if (updated.enabled) setTimeout(refreshLhmStatus, 2500);
   });
 
   overlayOnlyGameEl.addEventListener('change', async () => {
@@ -1279,12 +1378,60 @@ function wireEvents() {
     renderOverlayPluginUI(cfg);
   });
 
-  document.getElementById('btn-open-lhm').addEventListener('click', () => {
-    window.gameVault.openExternal('https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest');
+  btnStartLhm.addEventListener('click', async () => {
+    btnStartLhm.disabled = true;
+    btnStartLhm.textContent = 'Starting (Approve UAC)...';
+    const res = await window.gameVault.startExactCpuSensor();
+    await refreshLhmStatus();
+    if (res && res.ok) {
+      showToast('Exact CPU & RAM Sensor (LibreHardwareMonitor) started!', 'success');
+    } else {
+      showToast((res && res.error) || 'Could not start Exact CPU Sensor', 'error');
+    }
   });
 
   document.getElementById('btn-open-win-firewall').addEventListener('click', () => {
     window.gameVault.openWindowsFirewall();
+  });
+
+  // Firewall Manager Tab Toolbar
+  document.getElementById('fw-browse-btn').addEventListener('click', async () => {
+    showToast('Select .EXE to block internet (approve UAC)...', 'info');
+    const res = await window.gameVault.browseFirewallExe();
+    if (res && !res.canceled) {
+      if (res.state) applyState(res.state);
+      if (res.ok) showToast('Application added & internet blocked in Windows Firewall!', 'success');
+      else showToast(res.error || 'Could not block application', 'error');
+    }
+  });
+
+  document.getElementById('fw-cut-selected').addEventListener('click', async () => {
+    if (!selectedFirewallGameId) return showToast('Select a game row first', 'info');
+    const res = await window.gameVault.setFirewallBlocked(selectedFirewallGameId, true);
+    if (res && res.state) applyState(res.state);
+    if (res && res.ok) showToast('Internet blocked in Windows Firewall!', 'success');
+    else showToast((res && res.error) || 'Firewall update failed', 'error');
+  });
+
+  document.getElementById('fw-allow-selected').addEventListener('click', async () => {
+    if (!selectedFirewallGameId) return showToast('Select a game row first', 'info');
+    const res = await window.gameVault.setFirewallBlocked(selectedFirewallGameId, false);
+    if (res && res.state) applyState(res.state);
+    if (res && res.ok) showToast('Internet allowed in Windows Firewall!', 'success');
+    else showToast((res && res.error) || 'Firewall update failed', 'error');
+  });
+
+  document.getElementById('fw-refresh-btn').addEventListener('click', async () => {
+    const latest = await window.gameVault.getState();
+    applyState(latest);
+    showToast('Firewall list refreshed', 'info');
+  });
+
+  document.getElementById('fw-allow-all-btn').addEventListener('click', async () => {
+    showToast('Unblocking all games in Windows Firewall...', 'info');
+    const res = await window.gameVault.allowAllFirewall();
+    if (res && res.state) applyState(res.state);
+    showToast(`Allowed internet for ${res.unblockedCount || 0} game(s)`, 'success');
   });
 
   // Sync dot on startup

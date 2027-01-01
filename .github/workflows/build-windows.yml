@@ -25,6 +25,29 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      - name: Bundle LibreHardwareMonitor (Exact CPU & RAM Sensors)
+        run: |
+          New-Item -ItemType Directory -Force -Path "resources\lhm" | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.6/LibreHardwareMonitor.zip" -OutFile "lhm.zip"
+          Expand-Archive -Path "lhm.zip" -DestinationPath "resources\lhm" -Force
+          Remove-Item "lhm.zip" -Force
+          $cfg = @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <appSettings>
+              <add key="minTrayMenuItem" value="true" />
+              <add key="startMinMenuItem" value="true" />
+              <add key="minCloseMenuItem" value="true" />
+              <add key="runWebServerMenuItem" value="false" />
+              <add key="cpuMenuItem" value="true" />
+              <add key="ramMenuItem" value="true" />
+              <add key="gpuMenuItem" value="true" />
+              <add key="mainboardMenuItem" value="true" />
+            </appSettings>
+          </configuration>
+          '@
+          Set-Content -Path "resources\lhm\LibreHardwareMonitor.config" -Value $cfg -Encoding UTF8
+
       - name: Build Windows Installer & Portable .exe
         run: npx electron-builder --win --publish never
         env:

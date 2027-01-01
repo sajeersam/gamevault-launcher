@@ -179,6 +179,53 @@ async function collectHardwareMetrics() {
   };
 }
 
+const fs = require('fs');
+const path = require('path');
+
+function getBundledLhmPath() {
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, 'lhm', 'LibreHardwareMonitor.exe') : '',
+    path.join(__dirname, '..', 'resources', 'lhm', 'LibreHardwareMonitor.exe')
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) || null;
+}
+
+async function isLhmRunning() {
+  if (process.platform !== 'win32') return false;
+  const out = await runExecFile('tasklist', ['/FI', 'IMAGENAME eq LibreHardwareMonitor.exe', '/NH'], 2500);
+  return Boolean(out && out.toLowerCase().includes('librehardwaremonitor.exe'));
+}
+
+async function startBundledLhm() {
+  if (process.platform !== 'win32') {
+    return { ok: false, error: 'Only supported on Windows.' };
+  }
+  if (await isLhmRunning()) {
+    return { ok: true, alreadyRunning: true };
+  }
+  const lhmExe = getBundledLhmPath();
+  if (!lhmExe) {
+    return { ok: false, error: 'Bundled LibreHardwareMonitor not found.' };
+  }
+
+  const lhmDir = path.dirname(lhmExe);
+  const psCmd = `Start-Process -FilePath '${lhmExe.replace(/'/g, "''")}' -WorkingDirectory '${lhmDir.replace(/'/g, "''")}' -Verb RunAs -WindowStyle Minimized`;
+  await runExecFile(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
+    15000
+  );
+
+  // Give LibreHardwareMonitor ~2s to initialize its WMI sensor namespace
+  await new Promise((r) => setTimeout(r, 2000));
+  sensorTickCounter = 0; // Force immediate sensor refresh on next tick
+  const running = await isLhmRunning();
+  return { ok: running, running, error: running ? null : 'UAC prompt was cancelled or LibreHardwareMonitor failed to start.' };
+}
+
 module.exports = {
-  collectHardwareMetrics
+  collectHardwareMetrics,
+  getBundledLhmPath,
+  isLhmRunning,
+  startBundledLhm
 };

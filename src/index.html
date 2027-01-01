@@ -18,6 +18,7 @@
         <button class="nav-tab active" data-tab="library" id="tab-library">LIBRARY</button>
         <button class="nav-tab" data-tab="favorites" id="tab-favorites">FAVORITES</button>
         <button class="nav-tab" data-tab="recent" id="tab-recent">RECENT</button>
+        <button class="nav-tab" data-tab="firewall" id="tab-firewall">FIREWALL</button>
       </nav>
     </div>
 
@@ -318,6 +319,41 @@
           </div>
         </div>
       </section>
+
+      <!-- Dedicated Firewall Manager Tab View -->
+      <section class="firewall-view hidden" id="firewall-view">
+        <div class="fw-banner">
+          Cut or allow internet access for individual games &amp; executables using Windows Defender Firewall (Inbound + Outbound).
+        </div>
+        <div class="fw-toolbar">
+          <div class="fw-toolbar-left">
+            <button class="steam-blue-btn" id="fw-browse-btn">+ Browse .EXE...</button>
+            <button class="fw-btn-cut" id="fw-cut-selected">Cut Internet</button>
+            <button class="fw-btn-allow" id="fw-allow-selected">Allow Internet</button>
+            <button class="steam-ghost-btn" id="fw-refresh-btn">Refresh</button>
+          </div>
+          <div class="fw-toolbar-right">
+            <button class="steam-ghost-btn" id="fw-allow-all-btn">Allow All</button>
+          </div>
+        </div>
+        <div class="fw-table-wrap">
+          <table class="fw-table">
+            <thead>
+              <tr>
+                <th style="width: 120px;">Status</th>
+                <th style="width: 240px;">Application</th>
+                <th>Executable Path</th>
+                <th style="width: 150px; text-align: right;">Action</th>
+              </tr>
+            </thead>
+            <tbody id="fw-table-body"></tbody>
+          </table>
+        </div>
+        <div class="fw-footer">
+          <span id="fw-summary-label">0 apps • 0 internet blocked • 0 allowed</span>
+          <span class="fw-active-label">Windows Defender Firewall</span>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -552,10 +588,14 @@
             <span id="plugin-overlay-opacity-val" class="shelf-meta" style="min-width: 38px; text-align: right;">85%</span>
           </div>
 
-          <p class="cloud-section-desc" style="margin-top: 12px; margin-bottom: 6px;">
-            Works over Windowed &amp; Borderless Fullscreen games. For <strong>exact Intel/AMD CPU Package &amp; RAM temps</strong> (instead of Windows ACPI estimate), keep free LibreHardwareMonitor minimized in tray:
+          <div class="cloud-row" style="margin-top: 14px; margin-bottom: 6px;">
+            <span class="sort-label">BUILT-IN LIBREHARDWAREMONITOR (EXACT CPU &amp; RAM TEMP)</span>
+            <span class="cloud-pill offline" id="lhm-status-pill">Stopped</span>
+          </div>
+          <p class="cloud-section-desc" style="margin-bottom: 8px;">
+            Bundled inside GameVault! Runs silently in the tray to read exact Intel/AMD CPU Package &amp; RAM temperatures.
           </p>
-          <button class="link-btn" id="btn-open-lhm">Download LibreHardwareMonitor (Free Exact CPU Sensor)</button>
+          <button class="steam-blue-btn" id="btn-start-lhm">Start Exact CPU Sensor</button>
         </div>
 
         <div class="cloud-section" style="margin-bottom: 0;">

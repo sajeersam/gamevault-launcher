@@ -24,13 +24,14 @@ const {
   refreshGoogleAccessToken,
   ensureGameVaultDriveFolder
 } = require('./googleDrive');
-const { collectHardwareMetrics } = require('./hardwareMonitor');
+const { collectHardwareMetrics, getBundledLhmPath, isLhmRunning, startBundledLhm } = require('./hardwareMonitor');
 const { isGameFirewallBlocked, setGameFirewallBlocked, openWindowsFirewallConsole } = require('./firewall');
 
 const GITHUB_REPO = 'sajeersam/gamevault-launcher';
 let mainWindow = null;
 let overlayWindow = null;
 let overlayTimer = null;
+let lhmAutoStartedThisSession = false;
 const runningGames = new Map(); // gameId -> { process, startedAt }
 const iconCache = new Map(); // filePath -> dataUrl
 let genericExeIconDataUrl = undefined; // undefined = not probed yet, string|null = probed result
@@ -609,15 +610,33 @@ ipcMain.handle('plugin:get-overlay-config', () => {
   return loadConfig().plugins.perfOverlay;
 });
 
-ipcMain.handle('plugin:update-overlay-config', (_event, patch) => {
+ipcMain.handle('plugin:update-overlay-config', async (_event, patch) => {
   const config = loadConfig();
+  const wasEnabled = Boolean(config.plugins.perfOverlay.enabled);
   config.plugins.perfOverlay = {
     ...config.plugins.perfOverlay,
     ...(patch && typeof patch === 'object' ? patch : {})
   };
   saveConfig(config);
   syncOverlayState(config);
+
+  if (!wasEnabled && config.plugins.perfOverlay.enabled && !lhmAutoStartedThisSession && getBundledLhmPath()) {
+    lhmAutoStartedThisSession = true;
+    startBundledLhm().catch(() => {});
+  }
   return config.plugins.perfOverlay;
+});
+
+ipcMain.handle('plugin:get-sensor-status', async () => {
+  return {
+    bundled: Boolean(getBundledLhmPath()),
+    running: await isLhmRunning()
+  };
+});
+
+ipcMain.handle('plugin:start-exact-sensor', async () => {
+  lhmAutoStartedThisSession = true;
+  return startBundledLhm();
 });
 
 // Window control IPC
@@ -1511,6 +1530,78 @@ ipcMain.handle('game:toggle-firewall', async (_event, gameId) => {
     ...res,
     state: await buildLibraryState()
   };
+});
+
+ipcMain.handle('game:set-firewall', async (_event, { gameId, shouldBlock }) => {
+  const state = await buildLibraryState();
+  const game = state.games.find((g) => g.id === gameId);
+  if (!game) return { ok: false, error: 'Game not found.' };
+
+  const targetExe = game.targetPath || game.launchPath;
+  const res = await setGameFirewallBlocked(gameId, targetExe, Boolean(shouldBlock));
+
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  meta.firewallBlocked = Boolean(res.blocked);
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+
+  return { ...res, state: await buildLibraryState() };
+});
+
+ipcMain.handle('firewall:browse-exe', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select .EXE to Add & Cut Internet (Firewall)',
+    properties: ['openFile'],
+    filters: [{ name: 'Executables', extensions: ['exe'] }]
+  });
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true };
+  }
+  const filePath = result.filePaths[0];
+  const dir = path.dirname(filePath);
+  const id = makeGameId(filePath);
+  const config = loadConfig();
+  if (!config.manualGames.some((g) => g.id === id)) {
+    config.manualGames.push({
+      id,
+      name: cleanDisplayName(path.basename(filePath)),
+      launchPath: filePath,
+      targetPath: filePath,
+      workingDir: dir,
+      iconSourcePath: filePath,
+      sourceFolder: dir,
+      type: 'exe',
+      localCoverPath: findLocalCoverImage(dir),
+      localIconPath: findLocalIconFile(dir)
+    });
+    saveConfig(config);
+  }
+  const res = await setGameFirewallBlocked(id, filePath, true);
+  const latestCfg = loadConfig();
+  const meta = latestCfg.metadata[id] || {};
+  meta.firewallBlocked = Boolean(res.blocked);
+  latestCfg.metadata[id] = meta;
+  saveConfig(latestCfg);
+  return { canceled: false, ...res, state: await buildLibraryState() };
+});
+
+ipcMain.handle('firewall:allow-all', async () => {
+  const state = await buildLibraryState();
+  const blockedGames = state.games.filter((g) => g.firewallBlocked);
+  let unblockedCount = 0;
+  const config = loadConfig();
+  for (const g of blockedGames) {
+    const res = await setGameFirewallBlocked(g.id, g.targetPath || g.launchPath, false);
+    if (!res.blocked) {
+      unblockedCount++;
+      const meta = config.metadata[g.id] || {};
+      meta.firewallBlocked = false;
+      config.metadata[g.id] = meta;
+    }
+  }
+  saveConfig(config);
+  return { ok: true, unblockedCount, state: await buildLibraryState() };
 });
 
 ipcMain.handle('system:open-firewall', () => {
