@@ -1,0 +1,54 @@
+name: Build Windows App (.exe)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build Windows Installer & Portable .exe
+        run: npm run build:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameVault-Windows-Apps
+          path: |
+            dist/*.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $files = Get-ChildItem -Path "dist\*.exe" | ForEach-Object { $_.FullName }
+          if (-not $files) {
+            Write-Error "No .exe files found in dist/"
+            exit 1
+          }
+          gh release create $tag $files `
+            --title "GameVault $tag" `
+            --notes "Direct Windows download for GameVault $tag.`n`n- **GameVault Setup .exe**: Standard Windows installer (adds Desktop & Start Menu shortcut)`n- **GameVault .exe**: Portable version (run directly without installing)`n`nFuture updates will be detected automatically inside the app!" `
+            --latest

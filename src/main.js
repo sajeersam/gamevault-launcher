@@ -1,0 +1,556 @@
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const https = require('https');
+const { spawn } = require('child_process');
+const { scanGamesFolder, makeGameId, cleanDisplayName, findLocalCoverImage } = require('./scanner');
+
+const GITHUB_REPO = 'sajeersam/gamevault-launcher';
+let mainWindow = null;
+const runningGames = new Map(); // gameId -> { process, startedAt }
+const iconCache = new Map(); // filePath -> dataUrl
+
+function getConfigPath() {
+  return path.join(app.getPath('userData'), 'gamevault-config.json');
+}
+
+function loadConfig() {
+  const defaultConfig = {
+    folders: [],
+    manualGames: [],
+    metadata: {} // gameId -> { customName, favorite, hidden, playTimeSec, lastPlayed, customCoverPath }
+  };
+  try {
+    const raw = fs.readFileSync(getConfigPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      folders: Array.isArray(parsed.folders) ? parsed.folders : [],
+      manualGames: Array.isArray(parsed.manualGames) ? parsed.manualGames : [],
+      metadata: parsed.metadata && typeof parsed.metadata === 'object' ? parsed.metadata : {}
+    };
+  } catch {
+    return defaultConfig;
+  }
+}
+
+function saveConfig(config) {
+  try {
+    fs.writeFileSync(getConfigPath(), JSON.stringify(config, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Failed to save config:', err);
+  }
+}
+
+function resolveWindowsShortcut(lnkPath) {
+  if (process.platform !== 'win32') return null;
+  try {
+    return shell.readShortcutLink(lnkPath);
+  } catch {
+    return null;
+  }
+}
+
+async function extractIconDataUrl(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  if (iconCache.has(filePath)) return iconCache.get(filePath);
+
+  try {
+    const nativeImg = await app.getFileIcon(filePath, { size: 'large' });
+    if (nativeImg && !nativeImg.isEmpty()) {
+      const dataUrl = nativeImg.toDataURL();
+      iconCache.set(filePath, dataUrl);
+      return dataUrl;
+    }
+  } catch (err) {
+    console.warn('Icon extraction failed for', filePath, err.message);
+  }
+  return null;
+}
+
+function imageFileToDataUrl(imagePath) {
+  if (!imagePath || !fs.existsSync(imagePath)) return null;
+  try {
+    const ext = path.extname(imagePath).toLowerCase().replace('.', '');
+    const mime = ext === 'jpg' ? 'jpeg' : ext;
+    const data = fs.readFileSync(imagePath);
+    return `data:image/${mime};base64,${data.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+async function buildLibraryState() {
+  const config = loadConfig();
+  const gameMap = new Map();
+
+  for (const folder of config.folders) {
+    const found = scanGamesFolder(folder, resolveWindowsShortcut);
+    for (const game of found) {
+      if (!gameMap.has(game.id)) {
+        gameMap.set(game.id, { ...game, isManual: false });
+      }
+    }
+  }
+
+  for (const manual of config.manualGames) {
+    if (!gameMap.has(manual.id) && fs.existsSync(manual.launchPath)) {
+      gameMap.set(manual.id, { ...manual, isManual: true });
+    }
+  }
+
+  const games = [];
+  for (const game of gameMap.values()) {
+    const meta = config.metadata[game.id] || {};
+    const iconDataUrl =
+      (await extractIconDataUrl(game.iconSourcePath)) ||
+      (await extractIconDataUrl(game.launchPath));
+
+    const coverPath = meta.customCoverPath || game.localCoverPath || null;
+    const coverDataUrl = imageFileToDataUrl(coverPath);
+
+    games.push({
+      id: game.id,
+      name: meta.customName || game.name,
+      originalName: game.name,
+      launchPath: game.launchPath,
+      targetPath: game.targetPath,
+      workingDir: game.workingDir,
+      sourceFolder: game.sourceFolder,
+      type: game.type,
+      isManual: game.isManual,
+      iconDataUrl,
+      coverDataUrl,
+      hasCustomCover: Boolean(meta.customCoverPath),
+      favorite: Boolean(meta.favorite),
+      hidden: Boolean(meta.hidden),
+      playTimeSec: meta.playTimeSec || 0,
+      lastPlayed: meta.lastPlayed || null,
+      isRunning: runningGames.has(game.id)
+    });
+  }
+
+  games.sort((a, b) => a.name.localeCompare(b.name));
+
+  return {
+    folders: config.folders,
+    games
+  };
+}
+
+function notifyGameStatus(gameId, isRunning, playTimeSec, lastPlayed) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('game:status-changed', {
+      gameId,
+      isRunning,
+      playTimeSec,
+      lastPlayed
+    });
+  }
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1320,
+    height: 840,
+    minWidth: 960,
+    minHeight: 620,
+    backgroundColor: '#1b2838',
+    frame: false,
+    titleBarStyle: 'hidden',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  mainWindow.loadFile(path.join(__dirname, 'index.html'));
+}
+
+app.whenReady().then(() => {
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+// Window control IPC
+ipcMain.handle('window:minimize', () => mainWindow?.minimize());
+ipcMain.handle('window:maximize', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+ipcMain.handle('window:close', () => mainWindow?.close());
+
+// Library IPC
+ipcMain.handle('library:get-state', async () => {
+  return buildLibraryState();
+});
+
+ipcMain.handle('library:rescan', async () => {
+  iconCache.clear();
+  return buildLibraryState();
+});
+
+ipcMain.handle('library:select-folder', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select Your Games Folder',
+    properties: ['openDirectory']
+  });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true };
+  }
+
+  const folderPath = result.filePaths[0];
+  const config = loadConfig();
+  if (!config.folders.includes(folderPath)) {
+    config.folders.push(folderPath);
+    saveConfig(config);
+  }
+
+  return { canceled: false, state: await buildLibraryState() };
+});
+
+ipcMain.handle('library:remove-folder', async (_event, folderPath) => {
+  const config = loadConfig();
+  config.folders = config.folders.filter((f) => f !== folderPath);
+  saveConfig(config);
+  return buildLibraryState();
+});
+
+ipcMain.handle('library:add-single-game', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Add Game Executable or Shortcut',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Games & Shortcuts', extensions: ['exe', 'lnk', 'bat', 'cmd', 'url'] },
+      { name: 'All Files', extensions: ['*'] }
+    ]
+  });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true };
+  }
+
+  const filePath = result.filePaths[0];
+  const ext = path.extname(filePath).toLowerCase();
+  const dir = path.dirname(filePath);
+  let targetPath = filePath;
+  let workingDir = dir;
+  let iconSourcePath = filePath;
+
+  if (ext === '.lnk') {
+    const sc = resolveWindowsShortcut(filePath);
+    if (sc && sc.target) {
+      targetPath = sc.target;
+      workingDir = sc.cwd || path.dirname(sc.target);
+      iconSourcePath = sc.icon || sc.target || filePath;
+    }
+  }
+
+  const config = loadConfig();
+  const id = makeGameId(filePath);
+  if (!config.manualGames.some((g) => g.id === id)) {
+    config.manualGames.push({
+      id,
+      name: cleanDisplayName(path.basename(filePath)),
+      launchPath: filePath,
+      targetPath,
+      workingDir,
+      iconSourcePath,
+      sourceFolder: dir,
+      type: ext.slice(1) || 'exe',
+      localCoverPath: findLocalCoverImage(dir)
+    });
+    saveConfig(config);
+  }
+
+  return { canceled: false, state: await buildLibraryState() };
+});
+
+// Game launch & stop
+ipcMain.handle('game:launch', async (_event, gameId) => {
+  const state = await buildLibraryState();
+  const game = state.games.find((g) => g.id === gameId);
+  if (!game) return { ok: false, error: 'Game not found.' };
+  if (runningGames.has(gameId)) return { ok: false, error: 'Game is already running.' };
+
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  const now = Date.now();
+  meta.lastPlayed = now;
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+
+  try {
+    // For .lnk or .url shortcuts, open via Windows Shell
+    if (game.type === 'lnk' || game.type === 'url') {
+      const errMsg = await shell.openPath(game.launchPath);
+      if (errMsg) return { ok: false, error: errMsg };
+      notifyGameStatus(gameId, false, meta.playTimeSec || 0, now);
+      return { ok: true, tracked: false };
+    }
+
+    // For .exe / .bat / .cmd, spawn with proper working directory so game assets load
+    const child = spawn(game.launchPath, [], {
+      cwd: game.workingDir,
+      detached: true,
+      shell: game.type === 'bat' || game.type === 'cmd',
+      stdio: 'ignore'
+    });
+
+    const startedAt = Date.now();
+    runningGames.set(gameId, { process: child, startedAt });
+    notifyGameStatus(gameId, true, meta.playTimeSec || 0, now);
+
+    child.on('exit', () => {
+      const entry = runningGames.get(gameId);
+      runningGames.delete(gameId);
+      const elapsedSec = entry ? Math.max(1, Math.round((Date.now() - entry.startedAt) / 1000)) : 0;
+
+      const latestCfg = loadConfig();
+      const latestMeta = latestCfg.metadata[gameId] || {};
+      latestMeta.playTimeSec = (latestMeta.playTimeSec || 0) + elapsedSec;
+      latestMeta.lastPlayed = latestMeta.lastPlayed || now;
+      latestCfg.metadata[gameId] = latestMeta;
+      saveConfig(latestCfg);
+
+      notifyGameStatus(gameId, false, latestMeta.playTimeSec, latestMeta.lastPlayed);
+    });
+
+    child.on('error', (err) => {
+      runningGames.delete(gameId);
+      notifyGameStatus(gameId, false, meta.playTimeSec || 0, now);
+      console.error('Failed to launch game:', err);
+    });
+
+    child.unref();
+    return { ok: true, tracked: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('game:stop', async (_event, gameId) => {
+  const entry = runningGames.get(gameId);
+  if (!entry) return { ok: false };
+  try {
+    entry.process.kill();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// Metadata actions
+ipcMain.handle('game:toggle-favorite', async (_event, gameId) => {
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  meta.favorite = !meta.favorite;
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+  return buildLibraryState();
+});
+
+ipcMain.handle('game:toggle-hidden', async (_event, gameId) => {
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  meta.hidden = !meta.hidden;
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+  return buildLibraryState();
+});
+
+ipcMain.handle('game:rename', async (_event, { gameId, newName }) => {
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  meta.customName = (newName || '').trim() || undefined;
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+  return buildLibraryState();
+});
+
+ipcMain.handle('game:set-custom-cover', async (_event, gameId) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose Custom Cover Image',
+    properties: ['openFile'],
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+  });
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true };
+  }
+  const config = loadConfig();
+  const meta = config.metadata[gameId] || {};
+  meta.customCoverPath = result.filePaths[0];
+  config.metadata[gameId] = meta;
+  saveConfig(config);
+  return { canceled: false, state: await buildLibraryState() };
+});
+
+ipcMain.handle('game:clear-custom-cover', async (_event, gameId) => {
+  const config = loadConfig();
+  if (config.metadata[gameId]) {
+    delete config.metadata[gameId].customCoverPath;
+    saveConfig(config);
+  }
+  return buildLibraryState();
+});
+
+ipcMain.handle('game:open-folder', async (_event, gameId) => {
+  const state = await buildLibraryState();
+  const game = state.games.find((g) => g.id === gameId);
+  if (game && game.launchPath) {
+    shell.showItemInFolder(game.launchPath);
+    return { ok: true };
+  }
+  return { ok: false };
+});
+
+ipcMain.handle('game:remove-manual', async (_event, gameId) => {
+  const config = loadConfig();
+  config.manualGames = config.manualGames.filter((g) => g.id !== gameId);
+  saveConfig(config);
+  return buildLibraryState();
+});
+
+// ============================================================
+// Built-in GitHub Releases Auto-Updater
+// ============================================================
+function compareVersions(a, b) {
+  const pa = String(a).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function fetchJson(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      { headers: { 'User-Agent': 'GameVault-Launcher', Accept: 'application/vnd.github+json' } },
+      (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          return resolve(fetchJson(res.headers.location));
+        }
+        let body = '';
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('end', () => {
+          if (res.statusCode !== 200) {
+            return reject(new Error(`HTTP ${res.statusCode}`));
+          }
+          try {
+            resolve(JSON.parse(body));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.setTimeout(12000, () => {
+      req.destroy(new Error('Request timed out'));
+    });
+  });
+}
+
+function downloadFile(url, destPath, onProgress) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'GameVault-Launcher' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        return resolve(downloadFile(res.headers.location, destPath, onProgress));
+      }
+      if (res.statusCode !== 200) {
+        return reject(new Error(`Download failed (HTTP ${res.statusCode})`));
+      }
+      const totalBytes = parseInt(res.headers['content-length'] || '0', 10);
+      let downloaded = 0;
+      const file = fs.createWriteStream(destPath);
+      res.on('data', (chunk) => {
+        downloaded += chunk.length;
+        if (totalBytes > 0 && typeof onProgress === 'function') {
+          onProgress(Math.round((downloaded / totalBytes) * 100));
+        }
+      });
+      res.pipe(file);
+      file.on('finish', () => file.close(() => resolve(destPath)));
+      file.on('error', (err) => {
+        fs.unlink(destPath, () => {});
+        reject(err);
+      });
+    });
+    req.on('error', reject);
+  });
+}
+
+ipcMain.handle('app:get-version', () => app.getVersion());
+
+ipcMain.handle('app:open-external', (_event, url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+    shell.openExternal(url);
+  }
+});
+
+ipcMain.handle('app:check-updates', async () => {
+  const currentVersion = app.getVersion();
+  try {
+    const release = await fetchJson(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`);
+    const latestVersion = String(release.tag_name || '').replace(/^v/i, '');
+    const hasUpdate = latestVersion && compareVersions(latestVersion, currentVersion) > 0;
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const installerAsset =
+      assets.find((a) => /setup.*\.exe$/i.test(a.name)) ||
+      assets.find((a) => /\.exe$/i.test(a.name)) ||
+      null;
+
+    return {
+      ok: true,
+      currentVersion,
+      latestVersion: latestVersion || currentVersion,
+      hasUpdate,
+      releaseUrl: release.html_url || `https://github.com/${GITHUB_REPO}/releases`,
+      downloadUrl: installerAsset ? installerAsset.browser_download_url : null,
+      assetName: installerAsset ? installerAsset.name : null,
+      notes: release.body || ''
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      currentVersion,
+      error: err.message
+    };
+  }
+});
+
+ipcMain.handle('app:install-update', async (_event, { downloadUrl, assetName, releaseUrl }) => {
+  if (!downloadUrl || !assetName) {
+    if (releaseUrl) shell.openExternal(releaseUrl);
+    return { ok: true, openedBrowser: true };
+  }
+
+  try {
+    const destPath = path.join(app.getPath('downloads'), assetName);
+    await downloadFile(downloadUrl, destPath, (percent) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update:progress', { percent });
+      }
+    });
+    const openErr = await shell.openPath(destPath);
+    if (openErr) {
+      return { ok: false, error: openErr };
+    }
+    return { ok: true, filePath: destPath };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+

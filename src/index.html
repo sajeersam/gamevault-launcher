@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GameVault — Steam-Style Game Launcher</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Custom Steam-style Title Bar -->
+  <header class="titlebar">
+    <div class="titlebar-left">
+      <div class="brand">
+        <svg class="brand-logo" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2" />
+          <path d="M9.5 8.5L16.5 12L9.5 15.5V8.5Z" fill="currentColor" />
+        </svg>
+        <span class="brand-name">GAMEVAULT</span>
+      </div>
+      <nav class="top-nav" aria-label="Main Navigation">
+        <button class="nav-tab active" data-tab="library" id="tab-library">LIBRARY</button>
+        <button class="nav-tab" data-tab="favorites" id="tab-favorites">FAVORITES</button>
+        <button class="nav-tab" data-tab="recent" id="tab-recent">RECENT</button>
+      </nav>
+    </div>
+
+    <div class="titlebar-right">
+      <button class="toolbar-btn" id="btn-check-updates" title="Check for GameVault updates">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 3v12m0 0l-4-4m4 4l4-4" />
+          <path d="M4 19h16" />
+        </svg>
+        <span id="update-btn-label">Update</span>
+        <span class="update-dot hidden" id="update-dot"></span>
+      </button>
+      <button class="toolbar-btn" id="btn-rescan" title="Rescan game folders">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <polyline points="21 3 21 9 15 9" />
+        </svg>
+        <span>Rescan</span>
+      </button>
+      <button class="toolbar-btn" id="btn-manage-folders" title="Manage scanned game folders">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+        </svg>
+        <span>Folders</span>
+      </button>
+
+      <div class="window-controls">
+        <button class="win-btn" id="win-min" title="Minimize" aria-label="Minimize">&#x2013;</button>
+        <button class="win-btn" id="win-max" title="Maximize" aria-label="Maximize">&#x25A1;</button>
+        <button class="win-btn win-close" id="win-close" title="Close" aria-label="Close">&#x2715;</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <!-- Left Steam-Style Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <button class="home-btn active" id="btn-home">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="3" width="7" height="7" rx="1" />
+            <rect x="3" y="14" width="7" height="7" rx="1" />
+            <rect x="14" y="14" width="7" height="7" rx="1" />
+          </svg>
+          <span>HOME</span>
+          <span class="count-pill" id="total-count">0</span>
+        </button>
+
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input type="text" id="search-input" placeholder="Search by name..." autocomplete="off" />
+          <button class="search-clear hidden" id="search-clear" title="Clear search">&times;</button>
+        </div>
+
+        <div class="sidebar-filters">
+          <button class="filter-chip active" data-filter="all">All</button>
+          <button class="filter-chip" data-filter="favorites">Favorites</button>
+          <button class="filter-chip" data-filter="hidden">Hidden</button>
+        </div>
+      </div>
+
+      <div class="sidebar-list" id="sidebar-list" role="listbox" aria-label="Games List">
+        <!-- Populated by renderer.js -->
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="sidebar-action-btn primary" id="btn-add-folder">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>Add Games Folder</span>
+        </button>
+        <button class="sidebar-action-btn" id="btn-add-exe" title="Add a single .exe or .lnk manually">
+          <span>+ Add .exe</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Right Main Panel -->
+    <main class="main-panel" id="main-panel">
+      <!-- Auto-Update Banner -->
+      <div class="update-banner hidden" id="update-banner">
+        <div class="update-banner-text">
+          <strong id="update-banner-title">New GameVault Update Available!</strong>
+          <span id="update-banner-sub">Download and install the latest Windows version directly.</span>
+        </div>
+        <div class="update-banner-actions">
+          <button class="steam-blue-btn" id="btn-install-update">Download &amp; Install</button>
+          <button class="steam-ghost-btn" id="btn-dismiss-update">Later</button>
+        </div>
+      </div>
+
+      <!-- Empty Welcome State -->
+      <section class="empty-state hidden" id="empty-state">
+        <div class="empty-card">
+          <div class="empty-icon">
+            <svg viewBox="0 0 64 64" width="64" height="64" fill="none">
+              <rect x="6" y="14" width="52" height="38" rx="6" stroke="#66c0f4" stroke-width="3" fill="#172433" />
+              <path d="M6 22h52" stroke="#66c0f4" stroke-width="2.5" opacity="0.5" />
+              <path d="M27 31l13 7-13 7V31z" fill="#75b022" />
+            </svg>
+          </div>
+          <h1>Welcome to GameVault</h1>
+          <p class="empty-subtitle">
+            Select the folder containing your PC games. GameVault automatically scans for
+            <code>.exe</code> and <code>.lnk</code> games, extracts their original Windows icons,
+            and lets you launch them with one click.
+          </p>
+          <div class="empty-actions">
+            <button class="steam-blue-btn large" id="btn-empty-select-folder">
+              Select Games Folder
+            </button>
+            <button class="steam-ghost-btn large" id="btn-empty-add-exe">
+              Add Single Game (.exe)
+            </button>
+          </div>
+          <div class="empty-hints">
+            <div class="hint-item">
+              <strong>1. Pick Folder</strong>
+              <span>Works with nested game folders or shortcut folders</span>
+            </div>
+            <div class="hint-item">
+              <strong>2. Auto Icons</strong>
+              <span>Extracts real Windows .exe icons &amp; local cover art</span>
+            </div>
+            <div class="hint-item">
+              <strong>3. Click to Play</strong>
+              <span>Tracks play time, recently played &amp; favorites</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Library Grid / Shelf View -->
+      <section class="library-view hidden" id="library-view">
+        <!-- Recent Games Shelf -->
+        <div class="shelf-section hidden" id="recent-shelf-section">
+          <div class="shelf-header">
+            <h2>RECENT GAMES</h2>
+            <span class="shelf-meta" id="recent-count-label"></span>
+          </div>
+          <div class="recent-shelf" id="recent-shelf"></div>
+        </div>
+
+        <!-- All / Filtered Games Grid -->
+        <div class="shelf-section">
+          <div class="shelf-header">
+            <div class="shelf-title-group">
+              <h2 id="grid-heading">ALL GAMES</h2>
+              <span class="shelf-meta" id="grid-count-label">0 games</span>
+            </div>
+            <div class="shelf-controls">
+              <label class="sort-label" for="sort-select">SORT BY</label>
+              <select id="sort-select" class="steam-select">
+                <option value="name">Alphabetical (A–Z)</option>
+                <option value="recent">Recently Played</option>
+                <option value="playtime">Most Played</option>
+                <option value="favorites">Favorites First</option>
+              </select>
+            </div>
+          </div>
+          <div class="games-grid" id="games-grid"></div>
+        </div>
+      </section>
+
+      <!-- Game Detail Hero View -->
+      <section class="detail-view hidden" id="detail-view">
+        <div class="hero-banner" id="detail-hero-bg">
+          <div class="hero-overlay"></div>
+          <button class="back-btn" id="btn-back-library">
+            &larr; Back to Library
+          </button>
+          <div class="hero-content">
+            <div class="hero-icon-frame" id="detail-icon-frame"></div>
+            <div class="hero-title-block">
+              <div class="hero-badges" id="detail-badges"></div>
+              <h1 id="detail-title">Game Title</h1>
+              <p class="hero-path" id="detail-path"></p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Steam Action Bar -->
+        <div class="action-bar">
+          <div class="action-bar-left">
+            <button class="play-btn" id="detail-play-btn">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+              <span>PLAY</span>
+            </button>
+
+            <div class="stat-block">
+              <span class="stat-label">LAST PLAYED</span>
+              <span class="stat-value" id="detail-last-played">Never</span>
+            </div>
+            <div class="stat-block">
+              <span class="stat-label">PLAY TIME</span>
+              <span class="stat-value" id="detail-playtime">0 mins</span>
+            </div>
+          </div>
+
+          <div class="action-bar-right">
+            <button class="icon-action-btn" id="detail-fav-btn" title="Toggle Favorite">
+              <span class="star-icon">&#9733;</span>
+              <span>Favorite</span>
+            </button>
+            <button class="icon-action-btn" id="detail-cover-btn" title="Set Custom Cover Image">
+              <span>Cover Art</span>
+            </button>
+            <button class="icon-action-btn" id="detail-folder-btn" title="Open Game Folder in Explorer">
+              <span>Open Folder</span>
+            </button>
+            <button class="icon-action-btn" id="detail-rename-btn" title="Rename Game">
+              <span>Rename</span>
+            </button>
+            <button class="icon-action-btn" id="detail-hide-btn" title="Hide or Unhide Game">
+              <span>Hide</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Game Details Metadata -->
+        <div class="detail-body">
+          <div class="info-card">
+            <h3>LAUNCH DETAILS</h3>
+            <dl class="info-list">
+              <dt>Executable</dt>
+              <dd id="info-launch-path">-</dd>
+              <dt>Working Directory</dt>
+              <dd id="info-working-dir">-</dd>
+              <dt>Source Folder</dt>
+              <dd id="info-source-folder">-</dd>
+              <dt>Type</dt>
+              <dd id="info-type">-</dd>
+            </dl>
+          </div>
+          <div class="info-card">
+            <h3>CUSTOMIZATION</h3>
+            <p class="info-note">
+              Right-click any game in the sidebar or grid for quick actions. You can drop a
+              <code>cover.jpg</code> or <code>poster.png</code> inside a game's folder, or click
+              <strong>Cover Art</strong> above to set custom Steam-style artwork.
+            </p>
+            <div class="info-card-actions">
+              <button class="steam-ghost-btn" id="detail-reset-cover-btn">Reset Custom Cover</button>
+              <button class="steam-danger-btn hidden" id="detail-remove-manual-btn">Remove Manual Game</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Context Menu -->
+  <div class="context-menu hidden" id="context-menu" role="menu">
+    <button class="ctx-item" data-action="play">&#9654; Play</button>
+    <button class="ctx-item" data-action="details">View Details</button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-action="favorite">&#9733; Toggle Favorite</button>
+    <button class="ctx-item" data-action="cover">Set Custom Cover Art...</button>
+    <button class="ctx-item" data-action="rename">Rename Game...</button>
+    <button class="ctx-item" data-action="open-folder">Open File Location</button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-action="hide">Hide / Unhide Game</button>
+  </div>
+
+  <!-- Manage Folders Modal -->
+  <div class="modal-backdrop hidden" id="folders-modal">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>Manage Game Folders</h2>
+        <button class="modal-close" id="close-folders-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          GameVault scans all folders listed below for games (<code>.exe</code>, <code>.lnk</code>, <code>.bat</code>).
+        </p>
+        <div class="folder-list" id="modal-folder-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="steam-blue-btn" id="modal-add-folder">+ Add Folder</button>
+        <button class="steam-ghost-btn" id="modal-rescan">Rescan Now</button>
+        <button class="steam-ghost-btn" id="modal-done">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename Modal -->
+  <div class="modal-backdrop hidden" id="rename-modal">
+    <div class="modal-dialog small">
+      <div class="modal-header">
+        <h2>Rename Game</h2>
+        <button class="modal-close" id="close-rename-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="modal-label" for="rename-input">Display Name</label>
+        <input type="text" id="rename-input" class="steam-input" placeholder="Enter game name..." />
+      </div>
+      <div class="modal-footer">
+        <button class="steam-ghost-btn" id="cancel-rename">Cancel</button>
+        <button class="steam-blue-btn" id="confirm-rename">Save Name</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
