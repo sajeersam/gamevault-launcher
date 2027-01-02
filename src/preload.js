@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld('gameVault', {
   updateOverlayConfig: (patch) => ipcRenderer.invoke('plugin:update-overlay-config', patch),
   getSensorStatus: () => ipcRenderer.invoke('plugin:get-sensor-status'),
   startExactCpuSensor: () => ipcRenderer.invoke('plugin:start-exact-sensor'),
+  startFpsElevated: () => ipcRenderer.invoke('plugin:start-fps-elevated'),
   onOverlayConfigChanged: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('plugin:overlay-config-changed', listener);

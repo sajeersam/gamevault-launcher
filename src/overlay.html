@@ -65,6 +65,19 @@
     .temp.hot {
       color: #ff5c5c;
     }
+    .fps-val {
+      font-weight: 800;
+      color: #8ed629;
+    }
+    .fps-val.mid {
+      color: #f5c542;
+    }
+    .fps-val.low {
+      color: #ff5c5c;
+    }
+    .fps-val.idle {
+      color: #9fb0c2;
+    }
     .sep {
       width: 1px;
       height: 14px;
@@ -83,6 +96,12 @@
 <body>
   <div class="hud-wrap">
     <div class="hud-strip" id="hud-strip">
+      <div class="metric">
+        <span class="label">FPS</span>
+        <span class="fps-val idle" id="fps-val">--</span>
+        <span class="sub hidden" id="fps-low"></span>
+      </div>
+      <span class="sep"></span>
       <div class="metric">
         <span class="label">GPU</span>
         <span class="val" id="gpu-usage">--%</span>
@@ -113,8 +132,20 @@
       else if (tempC >= 70) el.classList.add('warm');
     }
 
+    function applyFpsClass(el, fps) {
+      el.classList.remove('mid', 'low', 'idle');
+      if (typeof fps !== 'number') {
+        el.classList.add('idle');
+        return;
+      }
+      if (fps < 30) el.classList.add('low');
+      else if (fps < 60) el.classList.add('mid');
+    }
+
     if (window.overlayBridge) {
       window.overlayBridge.onMetrics((m) => {
+        const fpsValEl = document.getElementById('fps-val');
+        const fpsLowEl = document.getElementById('fps-low');
         const gpuUsageEl = document.getElementById('gpu-usage');
         const gpuTempEl = document.getElementById('gpu-temp');
         const gpuVramEl = document.getElementById('gpu-vram');
@@ -123,6 +154,15 @@
         const ramUsageEl = document.getElementById('ram-usage');
         const ramPctEl = document.getElementById('ram-pct');
         const ramTempEl = document.getElementById('ram-temp');
+
+        fpsValEl.textContent = typeof m.fps === 'number' ? `${m.fps}` : '--';
+        applyFpsClass(fpsValEl, m.fps);
+        if (typeof m.fps === 'number' && typeof m.fpsLow1 === 'number') {
+          fpsLowEl.textContent = `(1% ${m.fpsLow1})`;
+          fpsLowEl.classList.remove('hidden');
+        } else {
+          fpsLowEl.classList.add('hidden');
+        }
 
         gpuUsageEl.textContent = typeof m.gpuUsage === 'number' ? `${m.gpuUsage}%` : 'N/A';
         gpuTempEl.textContent = typeof m.gpuTempC === 'number' ? `${m.gpuTempC}°C` : '--°C';

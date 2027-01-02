@@ -553,11 +553,11 @@
       <div class="modal-body">
         <div class="cloud-section">
           <div class="cloud-row">
-            <h3>PERFORMANCE OVERLAY HUD (GPU • CPU • RAM)</h3>
+            <h3>PERFORMANCE OVERLAY HUD (FPS • GPU • CPU • RAM)</h3>
             <span class="cloud-pill offline" id="overlay-status-pill">Disabled</span>
           </div>
           <p class="cloud-section-desc">
-            Displays a sleek, click-through horizontal strip showing live GPU usage &amp; temp, CPU usage &amp; temp, and RAM usage. Toggle anytime with <code>Ctrl + Shift + O</code>.
+            Displays a sleek, click-through horizontal strip showing live FPS (with 1% Low), GPU usage &amp; temp, CPU usage &amp; temp, and RAM usage. Toggle anytime with <code>Ctrl + Shift + O</code>.
           </p>
 
           <label class="cloud-toggle">
@@ -586,6 +586,17 @@
             <label class="sort-label" for="plugin-overlay-opacity" style="min-width: 90px;">OPACITY</label>
             <input type="range" id="plugin-overlay-opacity" min="0.4" max="1" step="0.05" value="0.85" style="flex: 1;" />
             <span id="plugin-overlay-opacity-val" class="shelf-meta" style="min-width: 38px; text-align: right;">85%</span>
+          </div>
+
+          <div class="cloud-row" style="margin-top: 14px; margin-bottom: 6px;">
+            <span class="sort-label">BUILT-IN FPS COUNTER (INTEL PRESENTMON • DX11/DX12/VULKAN)</span>
+            <span class="cloud-pill offline" id="fps-status-pill">Stopped</span>
+          </div>
+          <p class="cloud-section-desc" style="margin-bottom: 8px;">
+            Captures real game FPS &amp; 1% Low automatically without DLL injection. If FPS stays <code>--</code> while in-game, click below once to allow Windows ETW access.
+          </p>
+          <div class="info-card-actions">
+            <button class="steam-blue-btn" id="btn-start-fps-admin">Start FPS Counter (Admin)</button>
           </div>
 
           <div class="cloud-row" style="margin-top: 14px; margin-bottom: 6px;">

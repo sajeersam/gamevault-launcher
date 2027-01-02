@@ -25,6 +25,14 @@ const {
   ensureGameVaultDriveFolder
 } = require('./googleDrive');
 const { collectHardwareMetrics, getBundledLhmPath, isLhmRunning, startBundledLhm } = require('./hardwareMonitor');
+const {
+  startFpsMonitor,
+  startFpsMonitorElevated,
+  stopFpsMonitor,
+  getLatestFps,
+  getFpsStatus,
+  setPreferredGameExe
+} = require('./fpsMonitor');
 const { isGameFirewallBlocked, setGameFirewallBlocked, openWindowsFirewallConsole } = require('./firewall');
 
 const GITHUB_REPO = 'sajeersam/gamevault-launcher';
@@ -464,7 +472,7 @@ function createWindow() {
 // Performance Overlay Plugin Window (Sleek Horizontal HUD)
 // ============================================================
 function getOverlayBounds(position) {
-  const width = 620;
+  const width = 740;
   const height = 44;
   const margin = 12;
   const workArea = screen.getPrimaryDisplay().workArea;
@@ -497,25 +505,32 @@ function stopOverlayPolling() {
     clearInterval(overlayTimer);
     overlayTimer = null;
   }
+  stopFpsMonitor();
 }
 
 function startOverlayPolling() {
   if (overlayTimer) return;
+  startFpsMonitor();
   let busy = false;
   const tick = async () => {
     if (busy || !overlayWindow || overlayWindow.isDestroyed() || !overlayWindow.isVisible()) return;
     busy = true;
     try {
       const metrics = await collectHardwareMetrics();
+      const { fps, low1 } = getLatestFps();
       if (overlayWindow && !overlayWindow.isDestroyed()) {
-        overlayWindow.webContents.send('overlay:metrics', metrics);
+        overlayWindow.webContents.send('overlay:metrics', {
+          ...metrics,
+          fps,
+          fpsLow1: low1
+        });
       }
     } catch {} finally {
       busy = false;
     }
   };
   tick();
-  overlayTimer = setInterval(tick, 2000);
+  overlayTimer = setInterval(tick, 1500);
 }
 
 function ensureOverlayWindow(cfg) {
@@ -630,13 +645,18 @@ ipcMain.handle('plugin:update-overlay-config', async (_event, patch) => {
 ipcMain.handle('plugin:get-sensor-status', async () => {
   return {
     bundled: Boolean(getBundledLhmPath()),
-    running: await isLhmRunning()
+    running: await isLhmRunning(),
+    fps: getFpsStatus()
   };
 });
 
 ipcMain.handle('plugin:start-exact-sensor', async () => {
   lhmAutoStartedThisSession = true;
   return startBundledLhm();
+});
+
+ipcMain.handle('plugin:start-fps-elevated', async () => {
+  return startFpsMonitorElevated();
 });
 
 // Window control IPC
@@ -868,11 +888,13 @@ ipcMain.handle('game:launch', async (_event, gameId, options = {}) => {
 
     const startedAt = Date.now();
     runningGames.set(gameId, { process: child, startedAt });
+    setPreferredGameExe(executableToSpawn);
     notifyGameStatus(gameId, true, meta.playTimeSec || 0, now);
 
     child.on('exit', async () => {
       const entry = runningGames.get(gameId);
       runningGames.delete(gameId);
+      if (runningGames.size === 0) setPreferredGameExe(null);
       const sessionStart = entry ? entry.startedAt : startedAt;
       const elapsedSec = Math.max(1, Math.round((Date.now() - sessionStart) / 1000));
 

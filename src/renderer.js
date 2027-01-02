@@ -1323,6 +1323,8 @@ function wireEvents() {
 
   const lhmPill = document.getElementById('lhm-status-pill');
   const btnStartLhm = document.getElementById('btn-start-lhm');
+  const fpsPill = document.getElementById('fps-status-pill');
+  const btnStartFpsAdmin = document.getElementById('btn-start-fps-admin');
 
   async function refreshLhmStatus() {
     if (!lhmPill) return;
@@ -1338,6 +1340,26 @@ function wireEvents() {
         lhmPill.classList.add('offline');
         btnStartLhm.textContent = 'Start Exact CPU Sensor';
         btnStartLhm.disabled = false;
+      }
+
+      if (fpsPill && btnStartFpsAdmin && s && s.fps) {
+        const f = s.fps;
+        if (f.running) {
+          fpsPill.textContent = f.elevated ? 'Active (Admin ETW)' : 'Active';
+          fpsPill.classList.remove('offline');
+          btnStartFpsAdmin.textContent = f.elevated ? 'FPS Counter Running (Admin)' : 'Restart FPS Counter (Admin)';
+          btnStartFpsAdmin.disabled = Boolean(f.elevated);
+        } else if (f.needsAdmin) {
+          fpsPill.textContent = 'Needs Admin (ETW)';
+          fpsPill.classList.add('offline');
+          btnStartFpsAdmin.textContent = 'Start FPS Counter (Admin)';
+          btnStartFpsAdmin.disabled = false;
+        } else {
+          fpsPill.textContent = f.bundled ? 'Ready (Bundled)' : 'Not Running';
+          fpsPill.classList.add('offline');
+          btnStartFpsAdmin.textContent = 'Start FPS Counter (Admin)';
+          btnStartFpsAdmin.disabled = false;
+        }
       }
     } catch {}
   }
@@ -1377,6 +1399,20 @@ function wireEvents() {
   window.gameVault.onOverlayConfigChanged((cfg) => {
     renderOverlayPluginUI(cfg);
   });
+
+  if (btnStartFpsAdmin) {
+    btnStartFpsAdmin.addEventListener('click', async () => {
+      btnStartFpsAdmin.disabled = true;
+      btnStartFpsAdmin.textContent = 'Starting (Approve UAC)...';
+      const res = await window.gameVault.startFpsElevated();
+      await refreshLhmStatus();
+      if (res && res.ok) {
+        showToast('FPS Counter (PresentMon) started with Admin ETW access!', 'success');
+      } else {
+        showToast((res && res.error) || 'Could not start FPS Counter', 'error');
+      }
+    });
+  }
 
   btnStartLhm.addEventListener('click', async () => {
     btnStartLhm.disabled = true;

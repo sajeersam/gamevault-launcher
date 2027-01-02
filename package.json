@@ -1,7 +1,7 @@
 {
   "name": "gamevault-launcher",
-  "version": "1.9.1",
-  "description": "Steam-style Windows desktop game launcher that scans local folders, extracts real .exe/.lnk icons, launches games, and syncs game saves to the cloud.",
+  "version": "2.0.0",
+  "description": "Steam-style Windows desktop game launcher that scans local folders, extracts real .exe/.lnk icons, launches games, syncs saves to the cloud, and provides an FPS/Temp HUD & Firewall manager.",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
@@ -13,7 +13,8 @@
     "steam",
     "electron",
     "windows",
-    "cloud-saves"
+    "cloud-saves",
+    "fps-overlay"
   ],
   "author": "GameVault",
   "license": "MIT",
@@ -39,6 +40,10 @@
       {
         "from": "resources/lhm",
         "to": "lhm"
+      },
+      {
+        "from": "resources/presentmon",
+        "to": "presentmon"
       }
     ],
     "win": {

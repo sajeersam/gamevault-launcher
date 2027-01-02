@@ -50,6 +50,11 @@ jobs:
           '@
           Set-Content -Path "resources\lhm\LibreHardwareMonitor.config" -Value $cfg -Encoding UTF8
 
+      - name: Bundle Intel PresentMon (Real ETW FPS Counter)
+        run: |
+          New-Item -ItemType Directory -Force -Path "resources\presentmon" | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe" -OutFile "resources\presentmon\PresentMon.exe"
+
       - name: Build Windows Installer & Portable .exe
         run: npx electron-builder --win --publish never
         env:
