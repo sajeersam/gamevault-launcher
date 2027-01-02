@@ -1,6 +1,6 @@
 {
   "name": "gamevault-launcher",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Steam-style Windows desktop game launcher that scans local folders, extracts real .exe/.lnk icons, launches games, syncs saves to the cloud, and provides an FPS/Temp HUD & Firewall manager.",
   "main": "src/main.js",
   "scripts": {
