@@ -567,6 +567,12 @@ function ensureOverlayWindow(cfg) {
   }
 }
 
+function maybeAutoStartLhm() {
+  if (lhmAutoStartedThisSession || !getBundledLhmPath()) return;
+  lhmAutoStartedThisSession = true;
+  startBundledLhm().catch(() => {});
+}
+
 function syncOverlayState(config = loadConfig()) {
   const cfg = (config.plugins && config.plugins.perfOverlay) || {
     enabled: false,
@@ -581,6 +587,7 @@ function syncOverlayState(config = loadConfig()) {
     overlayWindow.showInactive();
     overlayWindow.setAlwaysOnTop(true, 'screen-saver');
     startOverlayPolling();
+    maybeAutoStartLhm();
   } else {
     stopOverlayPolling();
     if (overlayWindow && !overlayWindow.isDestroyed()) {
@@ -627,18 +634,12 @@ ipcMain.handle('plugin:get-overlay-config', () => {
 
 ipcMain.handle('plugin:update-overlay-config', async (_event, patch) => {
   const config = loadConfig();
-  const wasEnabled = Boolean(config.plugins.perfOverlay.enabled);
   config.plugins.perfOverlay = {
     ...config.plugins.perfOverlay,
     ...(patch && typeof patch === 'object' ? patch : {})
   };
   saveConfig(config);
   syncOverlayState(config);
-
-  if (!wasEnabled && config.plugins.perfOverlay.enabled && !lhmAutoStartedThisSession && getBundledLhmPath()) {
-    lhmAutoStartedThisSession = true;
-    startBundledLhm().catch(() => {});
-  }
   return config.plugins.perfOverlay;
 });
 
