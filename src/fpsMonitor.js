@@ -71,13 +71,17 @@ function resetParserState() {
   frameSamples = [];
 }
 
+function stripBomAndQuotes(val) {
+  return String(val || '').replace(/^\uFEFF/, '').trim().replace(/^"(.*)"$/, '$1').trim();
+}
+
 function parseCsvLine(line) {
   const trimmed = line.trim();
   if (!trimmed) return;
 
   const cols = trimmed.split(',');
   if (!headerParsed) {
-    const lowerCols = cols.map((c) => c.trim().toLowerCase());
+    const lowerCols = cols.map((c) => stripBomAndQuotes(c).toLowerCase());
     const appI = lowerCols.findIndex((c) => c === 'application' || c === 'processname');
     const msI = lowerCols.findIndex(
       (c) => c === 'msbetweenpresents' || c === 'frametime' || c === 'msbetweendisplaychange'
@@ -91,10 +95,10 @@ function parseCsvLine(line) {
   }
 
   if (colFrameMsIdx < 0 || cols.length <= Math.max(colAppIdx, colFrameMsIdx)) return;
-  const app = (cols[colAppIdx] || '').trim().toLowerCase();
+  const app = stripBomAndQuotes(cols[colAppIdx]).toLowerCase();
   if (!app || IGNORED_APPS.has(app)) return;
 
-  const ms = parseFloat(cols[colFrameMsIdx]);
+  const ms = parseFloat(stripBomAndQuotes(cols[colFrameMsIdx]));
   if (Number.isNaN(ms) || ms <= 0.1 || ms > 2000) return;
 
   frameSamples.push({ ts: Date.now(), app, ms });
@@ -114,8 +118,8 @@ function processChunk(text) {
 
 function getLatestFps() {
   const now = Date.now();
-  // Keep samples from last 1.5 seconds
-  frameSamples = frameSamples.filter((s) => now - s.ts <= 1500);
+  // Keep samples from last 2.5 seconds to avoid flickering between file-tail and overlay ticks
+  frameSamples = frameSamples.filter((s) => now - s.ts <= 2500);
   if (frameSamples.length < 2) {
     return { fps: null, low1: null, app: null };
   }
@@ -165,6 +169,7 @@ function startFpsMonitor() {
   try {
     const args = [
       '--output_stdout',
+      '--no_console_stats',
       '--v1_metrics',
       '--stop_existing_session',
       '--session_name',
@@ -208,6 +213,42 @@ function startFpsMonitor() {
   }
 }
 
+function readNewTailBytes() {
+  if (!tailFilePath || !fs.existsSync(tailFilePath)) return;
+  try {
+    const stat = fs.statSync(tailFilePath);
+    if (stat.size <= tailOffset) return;
+
+    const backlog = stat.size - tailOffset;
+    const maxChunk = 256 * 1024;
+    let skipPartialFirstLine = false;
+
+    // If tail fell far behind (e.g. high FPS or many apps), jump ahead to stay live
+    // once the CSV header has already been parsed.
+    if (headerParsed && backlog > 512 * 1024) {
+      tailOffset = stat.size - maxChunk;
+      tailRemainder = '';
+      skipPartialFirstLine = true;
+    }
+
+    const readLen = Math.min(stat.size - tailOffset, maxChunk);
+    const fd = fs.openSync(tailFilePath, 'r');
+    const buf = Buffer.alloc(readLen);
+    fs.readSync(fd, buf, 0, readLen, tailOffset);
+    fs.closeSync(fd);
+    tailOffset += readLen;
+
+    let text = buf.toString('utf8');
+    if (skipPartialFirstLine) {
+      const nl = text.indexOf('\n');
+      if (nl === -1) return;
+      text = text.slice(nl + 1);
+    }
+
+    processChunk(text);
+  } catch {}
+}
+
 async function startFpsMonitorElevated() {
   if (process.platform !== 'win32') {
     return { ok: false, error: 'Only supported on Windows.' };
@@ -227,6 +268,7 @@ async function startFpsMonitorElevated() {
   const args = [
     '--output_file',
     `"${tailFilePath}"`,
+    '--no_console_stats',
     '--v1_metrics',
     '--stop_existing_session',
     '--session_name',
@@ -237,41 +279,44 @@ async function startFpsMonitorElevated() {
 
   const psCmd = `Start-Process -FilePath '${pmExe.replace(/'/g, "''")}' -ArgumentList '${args.replace(/'/g, "''")}' -Verb RunAs -WindowStyle Hidden`;
 
-  await new Promise((resolve) => {
+  const launched = await new Promise((resolve) => {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
       { timeout: 15000, windowsHide: true },
-      () => resolve()
+      (err) => resolve(!err)
     );
   });
 
-  // Start tailing the CSV file every 500ms
-  isElevatedRunning = true;
-  needsElevation = false;
+  if (!launched) {
+    isElevatedRunning = false;
+    needsElevation = true;
+    return { ok: false, error: 'UAC prompt was cancelled or PresentMon could not be launched.' };
+  }
 
-  tailTimer = setInterval(() => {
-    if (!tailFilePath || !fs.existsSync(tailFilePath)) return;
-    try {
-      const stat = fs.statSync(tailFilePath);
-      if (stat.size <= tailOffset) return;
-      const readLen = Math.min(stat.size - tailOffset, 256 * 1024);
-      const fd = fs.openSync(tailFilePath, 'r');
-      const buf = Buffer.alloc(readLen);
-      fs.readSync(fd, buf, 0, readLen, tailOffset);
-      fs.closeSync(fd);
-      tailOffset += readLen;
-      processChunk(buf.toString('utf8'));
-    } catch {}
-  }, 500);
+  // Poll up to 6 seconds for PresentMon to initialize the ETW session and create the CSV
+  let exists = false;
+  for (let i = 0; i < 12; i++) {
+    if (tailFilePath && fs.existsSync(tailFilePath)) {
+      exists = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
 
-  await new Promise((r) => setTimeout(r, 1200));
-  const exists = fs.existsSync(tailFilePath);
   if (!exists) {
     isElevatedRunning = false;
     needsElevation = true;
     return { ok: false, error: 'UAC prompt was cancelled or PresentMon did not start.' };
   }
+
+  isElevatedRunning = true;
+  needsElevation = false;
+
+  // Read any initial bytes (including header) immediately, then tail every 400ms
+  readNewTailBytes();
+  tailTimer = setInterval(readNewTailBytes, 400);
+
   return { ok: true };
 }
 
@@ -295,14 +340,19 @@ function stopFpsMonitor() {
     try { fs.unlinkSync(tailFilePath); } catch {}
     tailFilePath = null;
   }
+  tailOffset = 0;
   resetParserState();
 }
 
 function getFpsStatus() {
+  const running = Boolean(pmProcess || isElevatedRunning);
+  const needsAdmin = Boolean(needsElevation && !running);
   return {
     bundled: Boolean(getBundledPresentMonPath()),
-    running: Boolean(pmProcess || isElevatedRunning),
-    needsElevation: Boolean(needsElevation && !pmProcess && !isElevatedRunning)
+    running,
+    elevated: Boolean(isElevatedRunning),
+    needsAdmin,
+    needsElevation: needsAdmin
   };
 }
 
